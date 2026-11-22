@@ -1,0 +1,28 @@
+iphone_llm_bridge:
+  ros__parameters:
+    # --- USB 接続 ---
+    manage_usb_forward: true     # pymobiledevice3 で 127.0.0.1:local_port -> iPhone:device_port を張る
+    local_port: 8080
+    device_port: 8080
+    base_url: ""                 # 空なら http://127.0.0.1:<local_port>/v1
+    # --- 認証 (優先順: api_key > 環境変数 IPHONE_LLM_API_KEY > api_key_file) ---
+    api_key: ""
+    api_key_file: "~/.config/iphone-local-ai/api-key"
+    # --- 推論 ---
+    model: ""                    # 空なら /v1/models の先頭(アプリでロード中のモデル)
+    system_prompt: ""
+    max_tokens: 512
+    temperature: 0.2
+    timeout: 180.0
+    # --- トピック ---
+    request_topic: /iphone_llm/request
+    response_topic: /iphone_llm/response   # JSON (ok/content/elapsed_sec/usage ...)
+    content_topic: /iphone_llm/content     # 応答テキストのみ
+    status_topic: /iphone_llm/status       # 接続状態 (latched)
+    # --- 画像 (任意。空なら画像なし) ---
+    image_topic: ""
+    image_topic_type: auto       # auto | raw | compressed
+    max_width: 768
+    jpeg_quality: 85
+    image_wait_timeout: 5.0      # 初購読トピックの最初のフレーム待ち(秒)
+    image_max_age: 0.0           # >0 なら古いフレームを拒否(秒)
