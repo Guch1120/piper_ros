@@ -25,7 +25,7 @@ setup(
         'console_scripts': [
             'agent_node = vlm_agent.agent_node:main',
             'skill_server = vlm_agent.skill_server:main',
-            'confirm_cli = vlm_agent.confirm_cli:main',
+            'operator_cli = vlm_agent.operator_cli:main',
         ],
     },
 )

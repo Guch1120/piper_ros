@@ -255,7 +255,7 @@ class VlmAgent(Node):
         self.proposal_pub.publish(String(data=json.dumps(proposal, ensure_ascii=False)))
         self._status('waiting_approval', **proposal)
         self.get_logger().info('waiting for approval: ros2 service call /vlm_agent/approve '
-                               'std_srvs/srv/SetBool "{data: true}"  (or run confirm_cli)')
+                               'std_srvs/srv/SetBool "{data: true}"  (or use operator_cli)')
         timeout = float(self.p('confirm_timeout'))
         try:
             got = ev.wait(timeout if timeout > 0 else None)

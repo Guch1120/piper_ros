@@ -16,12 +16,17 @@ def generate_launch_description():
         DeclareLaunchArgument('image_topic', default_value=''),
         DeclareLaunchArgument('image_topic_type', default_value='auto'),
         DeclareLaunchArgument('max_tokens', default_value='512'),
+        # コンテナ内で動かし、USB 転送はホストで張る場合は false
+        # (docker/scripts/iphone-usb-forward.bash)
+        DeclareLaunchArgument('manage_usb_forward', default_value='true'),
         Node(
             package='iphone_llm', executable='bridge_node',
             name='iphone_llm_bridge', output='screen',
             parameters=[LaunchConfiguration('config'),
                         {'image_topic': LaunchConfiguration('image_topic'),
                          'image_topic_type': LaunchConfiguration('image_topic_type'),
-                         'max_tokens': ParameterValue(LaunchConfiguration('max_tokens'), value_type=int)}],
+                         'max_tokens': ParameterValue(LaunchConfiguration('max_tokens'), value_type=int),
+                         'manage_usb_forward': ParameterValue(
+                             LaunchConfiguration('manage_usb_forward'), value_type=bool)}],
         ),
     ])

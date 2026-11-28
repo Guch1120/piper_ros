@@ -64,6 +64,24 @@ bash RUN-DOCKER-CONTAINER.bash
 ```
 これでコンテナ起動→コンテナ入り→コンテナ内のterminator起動までできる
 
+## GPU (NVIDIA) の無い PC
+`RUN-DOCKER-CONTAINER.bash` と `exec-in-docker-container.bash` は `nvidia-smi` で GPU の有無を判定します(`docker/scripts/compose-files.bash`)。
+GPU が無ければ `docker/docker-compose.cpu.yml` を重ねて起動します。
+
+- ベースイメージは `ubuntu:22.04`、torch は CPU 版になります。
+- GPU 予約は外れ、イメージ名は `piper-ros-humble-dev:cpu` です(GPU 版 `:latest` と共存できます)。
+- `PIPER_GPU=0` で強制的に CPU 版、`PIPER_GPU=1` で強制的に GPU 版にできます。
+
+```
+# 初回は CPU 版イメージをビルド (GPU 版と同じく数十分かかる)
+docker compose -f docker/docker-compose.yml -f docker/docker-compose.cpu.yml build piper-humble-dev
+bash RUN-DOCKER-CONTAINER.bash            # 自動判定
+PIPER_GPU=0 bash RUN-DOCKER-CONTAINER.bash  # GPU がある PC で CPU 版を試す
+```
+
+コンテナ内のセットアップは GPU 版と同じく `bash setup_all.bash` です。
+`sam3_noros`(GPU 版 SAM3 サーバ)は GPU が必須です。CPU の PC では HSR/sam3 の CPU 版 gRPC サーバを使ってください。
+
 # 自動実行コマンドについて
 Terminator起動時 (`bash RUN-DOCKER-CONTAINER.bash` 実行時)、以下のコマンドが各ウィンドウで自動的に実行されます。
 これにより、手動で `source` コマンドや長い `ros2 launch` コマンドを入力する手間が省けます。
@@ -74,6 +92,12 @@ Terminator起動時 (`bash RUN-DOCKER-CONTAINER.bash` 実行時)、以下のコ�
 4. `ros2 run piper piper_moveit_bridge`
 5. `ros2 launch piper_with_gripper_moveit piper_real_moveit.launch.py`
 6. `ros2 run piper moveit_client`
+
+VLM 自律動作(`src/vlm_agent/README.md`)用のペインは次の 3 つです。
+
+- `cmd_iphone_forward`: **ホスト側**で iPhone への USB 転送(`docker/scripts/iphone-usb-forward.bash`)
+- `cmd_vlm_agent`: `ros2 launch vlm_agent vlm_agent.launch.py mode:=confirm with_bridge:=true`
+- `cmd_vlm_operator`: `ros2 run vlm_agent operator_cli`(タスク入力・承認・停止)
 
 ## コマンド実行ラッパースクリプト (`run_ros_cmd.sh`)
 これらの自動実行は、`/ros2_ws/run_ros_cmd.sh` というスクリプトを使用しています。

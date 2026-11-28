@@ -3,6 +3,8 @@
 iphone_llm ブリッジ・move_group・SAM3 ブリッジ・Kobuki は別途起動しておく。
   ros2 launch vlm_agent vlm_agent.launch.py mode:=dry_run
   ros2 launch vlm_agent vlm_agent.launch.py with_bridge:=true   # iphone_llm ブリッジも起動
+ブリッジはコンテナ内で動かし、USB 転送はホストで張る (docker/scripts/iphone-usb-forward.bash)。
+コンテナ内で転送も張る場合は usb_forward:=true。
 """
 import os
 
@@ -25,6 +27,7 @@ def generate_launch_description():
         DeclareLaunchArgument('image_topic', default_value='/camera/camera/color/image_raw'),
         DeclareLaunchArgument('with_skill_server', default_value='true'),
         DeclareLaunchArgument('with_bridge', default_value='false'),
+        DeclareLaunchArgument('usb_forward', default_value='false'),
         Node(package='vlm_agent', executable='agent_node', name='vlm_agent', output='screen',
              parameters=[config, {'mode': LaunchConfiguration('mode'),
                                   'image_topic': LaunchConfiguration('image_topic')}]),
@@ -34,6 +37,7 @@ def generate_launch_description():
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(
                 get_package_share_directory('iphone_llm'), 'launch', 'bridge.launch.py')),
-            launch_arguments={'image_topic': LaunchConfiguration('image_topic')}.items(),
+            launch_arguments={'image_topic': LaunchConfiguration('image_topic'),
+                              'manage_usb_forward': LaunchConfiguration('usb_forward')}.items(),
             condition=IfCondition(LaunchConfiguration('with_bridge'))),
     ])

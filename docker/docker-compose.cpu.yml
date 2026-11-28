@@ -1,0 +1,18 @@
+# GPU (NVIDIA) の無い PC 用の上書き。docker-compose.yml と一緒に指定する:
+#   docker compose -f docker/docker-compose.yml -f docker/docker-compose.cpu.yml up -d piper-humble-dev
+# RUN-DOCKER-CONTAINER.bash / exec-in-docker-container.bash は
+# docker/scripts/compose-files.bash で GPU の有無を判定し、自動でこのファイルを足す
+# (PIPER_GPU=0 で強制 CPU、PIPER_GPU=1 で強制 GPU)。
+#
+# - ベースを CUDA 無しの ubuntu:22.04 に、torch を CPU 版 wheel にする
+# - GPU 予約 (deploy.resources) を外す
+# - イメージ名を :cpu にして GPU 版 (:latest) と共存させる
+# sam3_noros (GPU 版 SAM3 サーバ) は GPU 必須のまま。CPU では HSR/sam3 の CPU 版 gRPC サーバを使う。
+services:
+  piper-humble-dev:
+    image: piper-ros-humble-dev:cpu
+    build:
+      args:
+        BASE_IMAGE: ubuntu:22.04
+        TORCH_INDEX_URL: https://download.pytorch.org/whl/cpu
+    deploy: !reset {}

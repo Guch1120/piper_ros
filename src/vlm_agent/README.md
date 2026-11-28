@@ -39,34 +39,48 @@ VLM は 1 ステップに 1 つ、次の形の JSON を返します。
 | mode | 動作 |
 |---|---|
 | `dry_run` | 判断して記録するだけで、ロボットは動かしません |
-| `confirm`(既定) | 1 動作ごとに承認を待ちます。`confirm_cli` で Enter/y なら実行、n なら却下(却下も VLM に伝えます)、s なら停止 |
+| `confirm`(既定) | 1 動作ごとに承認を待ちます。`operator_cli` で Enter/y なら実行、n なら却下(却下も VLM に伝えます)、s なら停止 |
 | `auto` | 判断したら即実行します |
 
-## 起動(piper-humble-dev コンテナ内、ROS_DOMAIN_ID=12)
+## セットアップ(初回のみ、piper-humble-dev コンテナ内)
+
+`bash setup_all.bash` に含まれています。単体で実行する場合は次のとおりです。
+
+```bash
+bash setup/vlm_agent.bash   # Pillow/requests の導入、rosdep、colcon build --packages-up-to vlm_agent
+```
+
+画像処理は Pillow だけで、cv2 と torch は使いません。そのため GPU の無い PC(CPU 版イメージ)でも動きます。
+
+iPhone の API キーは、ホストの `~/.config/iphone-local-ai/api-key`(chmod 600)に置きます。
+`exec-in-docker-container.bash` が環境変数 `IPHONE_LLM_API_KEY` にしてコンテナへ渡します(値は表示しません)。
+
+## 起動(RUN-DOCKER-CONTAINER.bash の terminator ペイン)
 
 先に次を起動しておきます。
 
-1. Piper と MoveIt(`ros2 launch cotyaka_bringup piper_core.launch.py` 等)
+1. Piper と MoveIt
 2. カメラ
 3. SAM3 サーバと `object_name_bridge`。**入力をこのカメラにする**こと
-4. Kobuki(oit_kobuki_ws の robot_core。`/odom` と `/commands/velocity`)
+4. Kobuki(`/odom` と `/commands/velocity`)
 5. iPhone アプリでモデル(mmproj 付き GGUF。例: LFM3-VL)をロード
 
-```bash
-colcon build --packages-select vlm_agent_interfaces vlm_agent iphone_llm
-source install/setup.bash
+| ペイン(プロファイル) | 実行内容 |
+|---|---|
+| `cmd_iphone_forward` | **ホスト側**で USB 転送: 127.0.0.1:8080 → iPhone:8080(`docker/scripts/iphone-usb-forward.bash`) |
+| `cmd_vlm_agent` | `ros2 launch vlm_agent vlm_agent.launch.py mode:=confirm with_bridge:=true` |
+| `cmd_vlm_operator` | `ros2 run vlm_agent operator_cli`: 待機中に 1 行入力するとタスクを送信、承認待ちでは Enter/y で実行・n で却下、`s` でいつでも停止 |
 
-# 端末1: 上位層 + 下位層 (+ iphone_llm ブリッジ)
-ros2 launch vlm_agent vlm_agent.launch.py mode:=confirm with_bridge:=true \
-  image_topic:=/camera/camera/color/image_raw
-# 端末2: 承認用 (confirm モード)
-ros2 run vlm_agent confirm_cli
-# 端末3: タスクを与える / 止める
+- usbmuxd はホストのサービスなので、USB 転送はホストで行います。コンテナは `network_mode: host` なので、ブリッジは `127.0.0.1:8080` にそのまま届きます(`usb_forward:=false` が既定)。
+- 最初は `mode:=dry_run` で、VLM の判断が妥当かをログで確かめることを勧めます。
+- ペインを使わずに操作する場合は次のとおりです。
+
+```bash
 ros2 topic pub --once /vlm_agent/task std_msgs/msg/String "{data: '机の上のカップをつかんで'}"
 ros2 topic pub --once /vlm_agent/stop std_msgs/msg/Empty "{}"
+ros2 service call /vlm_agent/approve std_srvs/srv/SetBool "{data: true}"
 ```
 
-- 最初は `mode:=dry_run` で、VLM の判断が妥当かをログで確かめることを勧めます。
 - 下位層だけを直接試すこともできます(上位層と同じ検証・クランプが掛かります)。
 
 ```bash
@@ -88,7 +102,8 @@ ros2 action send_goal /vlm_agent/execute_skill vlm_agent_interfaces/action/Execu
 - 正常終了・失敗・キャンセル・Ctrl-C/SIGTERM の各時点
 - `/odom` が 0.5 s 途絶えたとき(即停止)
 
-Kobuki の keyop も `/commands/velocity` に直接出しています。**同時に操作しないでください**。
+Kobuki の keyop も `/commands/velocity` に直接出しているので、走行中に keyop で割り込めます。
+ただし指令が混ざるので、確実に止めたいときは operator の `s`(または `/vlm_agent/stop`)を使ってください。
 
 ## テスト
 

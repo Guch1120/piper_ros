@@ -46,7 +46,7 @@ vlm_skill_server:
     object_list_topic: /sam3/object_list
     detect_frames: 3
     detect_timeout: 10.0
-    # Kobuki (oit_kobuki_ws の kobuki_node。keyop と同時に操作しないこと)
+    # Kobuki (oit_kobuki_ws の kobuki_node。keyop でも同じトピックに割り込める)
     cmd_vel_topic: /commands/velocity
     odom_topic: /odom
     base_linear_speed: 0.10

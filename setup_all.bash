@@ -46,6 +46,7 @@ SCRIPTS=(
     "setup/piper.bash"
     "setup/flexbe.bash"
     "setup/realsense.bash"
+    "setup/vlm_agent.bash"
 )
 # ==========================================
 for script in "${SCRIPTS[@]}"; do

@@ -243,6 +243,42 @@
     use_custom_command = True
     custom_command = '''bash -lc 'bash ./docker/scripts/exec-in-docker-container.bash oit-kobuki-ws-ros2; echo "command finished"; read -p "Press Enter to close..."''''
     use_system_font = False
+  [[cmd_iphone_forward]]
+    background_color = "#300a24"
+    background_darkness = 0.9
+    background_type = transparent
+    cursor_color = "#aaaaaa"
+    font = Monospace 10
+    foreground_color = "#ffffff"
+    show_titlebar = False
+    scrollback_lines = 5000
+    use_custom_command = True
+    custom_command = '''bash -lc 'bash ./docker/scripts/iphone-usb-forward.bash 8080 8080; read -p "Press Enter to close..."''''
+    use_system_font = False
+  [[cmd_vlm_agent]]
+    background_color = "#300a24"
+    background_darkness = 0.9
+    background_type = transparent
+    cursor_color = "#aaaaaa"
+    font = Monospace 10
+    foreground_color = "#ffffff"
+    show_titlebar = False
+    scrollback_lines = 5000
+    use_custom_command = True
+    custom_command = bash ./docker/scripts/exec-in-docker-container.bash piper-humble-dev bash /ros2_ws/run_ros_cmd.sh ros2 launch vlm_agent vlm_agent.launch.py mode:=confirm with_bridge:=true
+    use_system_font = False
+  [[cmd_vlm_operator]]
+    background_color = "#300a24"
+    background_darkness = 0.9
+    background_type = transparent
+    cursor_color = "#aaaaaa"
+    font = Monospace 10
+    foreground_color = "#ffffff"
+    show_titlebar = False
+    scrollback_lines = 5000
+    use_custom_command = True
+    custom_command = bash ./docker/scripts/exec-in-docker-container.bash piper-humble-dev bash /ros2_ws/run_ros_cmd.sh ros2 run vlm_agent operator_cli
+    use_system_font = False
 [layouts]
   [[default]]
     [[[window0]]]
@@ -261,7 +297,7 @@
       fullscreen = False
       size = 1920, 1016
       title = piper-arm
-      last_active_term = 6854fada-49cc-4de9-9ade-25f6d9a9b88c
+      last_active_term = dcf16285-4b56-4d70-bf2f-9caa40dc1da1
       last_active_window = True
     [[[child1]]]
       type = VPaned
@@ -405,7 +441,7 @@
       type = Terminal
       parent = child22
       order = 1
-      profile = cmd_sim_moveit
+      profile = cmd_vlm_agent
       uuid = 9b3428e7-7a19-4056-bb0f-41166984f31e
     [[[child25]]]
       type = HPaned
@@ -419,10 +455,22 @@
       order = 0
       profile = cmd_piper_start_action
       uuid = 53a0e0dc-8601-4b28-8dcf-00e3f3f11356
-    [[[terminal27]]]
-      type = Terminal
+    [[[child27]]]
+      type = HPaned
       parent = child25
       order = 1
-      profile = cmd_sim_gazebo
+      position = 475
+      ratio = 0.5
+    [[[terminal28]]]
+      type = Terminal
+      parent = child27
+      order = 0
+      profile = cmd_iphone_forward
       uuid = d54a7512-d7e2-4682-ba00-65cecc56dd94
+    [[[terminal29]]]
+      type = Terminal
+      parent = child27
+      order = 1
+      profile = cmd_vlm_operator
+      uuid = dcf16285-4b56-4d70-bf2f-9caa40dc1da1
 [plugins]
