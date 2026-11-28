@@ -11,7 +11,8 @@ iPhone 上の VLM(`Local_LLM_by_using_MobilePhone`)に、カメラ画像を見�
    move_hand  手先の相対移動      MoveIt compute_cartesian_path + execute_trajectory(直線補間)
    gripper    開/閉               MoveIt move_action(gripper グループ joint7)
    detect     物体認識            /object_name → /sam3/object_list(SAM3 + YOLOE)
-   move_base  Kobuki の相対移動   /odom を見ながら /commands/velocity
+   turn_base  Kobuki のその場回転 /odom を見ながら /commands/velocity
+   drive_base Kobuki の直進/後退  /odom を見ながら /commands/velocity
 ```
 
 VLM は 1 ステップに 1 つ、次の形の JSON を返します。
@@ -27,7 +28,10 @@ VLM は 1 ステップに 1 つ、次の形の JSON を返します。
 | skill | 引数 | 上限(`limits.*`) |
 |---|---|---|
 | move_hand | `dx, dy, dz` [m](base_link: x 前、y 左、z 上)、`droll, dpitch, dyaw` [deg](手先自身の軸) | 0.05 m / 15° |
-| move_base | `turn` [deg](左が +)を先に実行し、次に `forward` [m](後退は −) | 45° / 0.30 m |
+| turn_base | `degrees` [deg](左が +)。その場で回転 | 45° |
+| drive_base | `meters` [m](後退は −)。直進 | 0.30 m |
+
+Kobuki は差動二輪で横に動けないため、左右の物体へは `turn_base` で向きを変え、画像を見直してから `drive_base` で近づきます(1 手に 1 動作)。
 | gripper | `command: open \| close` | — |
 | detect | `prompt`(英語の物体名) | — |
 
@@ -97,7 +101,7 @@ ros2 action send_goal /vlm_agent/execute_skill vlm_agent_interfaces/action/Execu
 
 ## 安全
 
-`move_base` は次の場合に必ず速度 0 を送ります。
+`turn_base` / `drive_base` は次の場合に必ず速度 0 を送ります。
 
 - 正常終了・失敗・キャンセル・Ctrl-C/SIGTERM の各時点
 - `/odom` が 0.5 s 途絶えたとき(即停止)

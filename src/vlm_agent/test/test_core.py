@@ -56,11 +56,22 @@ def test_gripper_and_detect():
         core.parse_decision('{"skill":"detect","args":{}}', L)
 
 
-def test_move_base_clamp_and_zero():
-    d = core.parse_decision('{"skill":"move_base","args":{"forward":1.0,"turn":90}}', L)
-    assert d.args == {'turn': L.base_turn_deg, 'forward': L.base_forward_m}
+def test_turn_base_clamp_and_zero():
+    d = core.parse_decision('{"skill":"turn_base","args":{"degrees":-90}}', L)
+    assert d.args == {'degrees': -L.base_turn_deg} and d.warnings
     with pytest.raises(core.DecisionError):
-        core.parse_decision('{"skill":"move_base","args":{"forward":0}}', L)
+        core.parse_decision('{"skill":"turn_base","args":{"degrees":0}}', L)
+
+
+def test_drive_base_clamp_and_zero():
+    d = core.parse_decision('{"skill":"drive_base","args":{"meters":1.0}}', L)
+    assert d.args == {'meters': L.base_forward_m}
+    d = core.parse_decision('{"skill":"drive_base","args":{"meters":-0.1,"degrees":5}}', L)
+    assert d.args == {'meters': -0.1} and d.warnings   # 余計な引数は無視して警告
+    with pytest.raises(core.DecisionError):
+        core.parse_decision('{"skill":"drive_base","args":{}}', L)
+    with pytest.raises(core.DecisionError):
+        core.parse_decision('{"skill":"move_base","args":{"forward":0.1}}', L)
 
 
 def test_terminal_and_unknown():
@@ -79,7 +90,7 @@ def test_action_key_alias():
 
 def test_prompts_contain_limits_and_history():
     sp = core.build_system_prompt(L, 'Test robot.')
-    assert 'Test robot.' in sp and '0.05' in sp and 'move_base' in sp
+    assert 'Test robot.' in sp and '0.05' in sp and 'turn_base' in sp and 'drive_base' in sp
     up = core.build_user_prompt('pick the cup', [
         {'step': 1, 'skill': 'detect', 'args': {'prompt': 'cup'}, 'success': True,
          'message': '1 "cup" found'}], 2, 20, feedback='unknown skill "x"')

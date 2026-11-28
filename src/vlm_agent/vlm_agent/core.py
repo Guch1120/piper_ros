@@ -53,8 +53,11 @@ def skill_catalog(limits: Limits) -> str:
         '- gripper: open or close the gripper. args: {"command": "open"} or {"command": "close"}',
         '- detect: find objects with the segmentation model. args: {"prompt": "<object name in English>"}. '
         'Returns how many were found and where they are in the image (x,y in 0..1 from the top-left).',
-        f'- move_base: drive the mobile base. args: turn in degrees (left is +, |turn| <= {y}), '
-        f'then forward in meters (backward is -, |forward| <= {f}).',
+        f'- turn_base: rotate the mobile base in place. args: {{"degrees": <left is +, right is -, '
+        f'|degrees| <= {y}>}}. The base cannot move sideways: to reach something on the left or '
+        f'right, turn first, look again, then drive.',
+        f'- drive_base: drive the mobile base straight. args: {{"meters": <forward is +, '
+        f'backward is -, |meters| <= {f}>}}.',
         '- done: the task is complete. args: {"reason": "..."}',
         '- fail: the task cannot be completed. args: {"reason": "..."}',
     ])
@@ -190,21 +193,26 @@ def parse_decision(text: str, limits: Limits) -> Decision:
             raise DecisionError('detect needs a non-empty "prompt"')
         return Decision(skill, {'prompt': prompt}, thought, warnings)
 
-    if skill == 'move_base':
-        _warn_unknown(args, ('forward', 'turn'), warnings)
-        out = {'turn': _clamp('turn', _num(args, 'turn', warnings), limits.base_turn_deg, warnings),
-               'forward': _clamp('forward', _num(args, 'forward', warnings),
-                                 limits.base_forward_m, warnings)}
-        if abs(out['turn']) < 1e-6 and abs(out['forward']) < 1e-6:
-            raise DecisionError('move_base needs a non-zero "turn" or "forward"')
-        return Decision(skill, out, thought, warnings)
+    if skill == 'turn_base':
+        _warn_unknown(args, ('degrees',), warnings)
+        deg = _clamp('degrees', _num(args, 'degrees', warnings), limits.base_turn_deg, warnings)
+        if abs(deg) < 1e-6:
+            raise DecisionError('turn_base needs a non-zero "degrees"')
+        return Decision(skill, {'degrees': deg}, thought, warnings)
+
+    if skill == 'drive_base':
+        _warn_unknown(args, ('meters',), warnings)
+        m = _clamp('meters', _num(args, 'meters', warnings), limits.base_forward_m, warnings)
+        if abs(m) < 1e-6:
+            raise DecisionError('drive_base needs a non-zero "meters"')
+        return Decision(skill, {'meters': m}, thought, warnings)
 
     if skill in TERMINAL_SKILLS:
         return Decision(skill, {'reason': str(args.get('reason', thought)).strip()},
                         thought, warnings)
 
     raise DecisionError(f'unknown skill "{skill}"; use one of move_hand, gripper, detect, '
-                        f'move_base, done, fail')
+                        f'turn_base, drive_base, done, fail')
 
 
 def _warn_unknown(args: dict, allowed: Tuple[str, ...], warnings: List[str]) -> None:

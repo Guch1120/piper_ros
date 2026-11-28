@@ -6,7 +6,8 @@
              -> MoveIt compute_cartesian_path + execute_trajectory (直線補間)
   gripper    {command: open|close}  -> MoveGroup (gripper グループの joint7)
   detect     {prompt}  -> /object_name に送り /sam3/object_list (SAM3+YOLOE) を待つ
-  move_base  {turn [deg], forward [m]} -> /odom を見ながら /commands/velocity (Kobuki)
+  turn_base  {degrees}  -> その場回転 \  /odom を見ながら /commands/velocity (Kobuki)
+  drive_base {meters}   -> 直進       /  (差動二輪なので横移動は turn_base + drive_base)
 
 1 度に実行するのは 1 goal だけ。上限値のクランプは上位層 (core.parse_decision) と
 ここ (同じ Limits) の両方で行う。
@@ -131,7 +132,7 @@ class SkillServer(Node):
             cancel_callback=lambda _g: CancelResponse.ACCEPT,
             callback_group=self.cb)
         self.get_logger().info('skill server ready: /vlm_agent/execute_skill '
-                               '(move_hand, gripper, detect, move_base)')
+                               '(move_hand, gripper, detect, turn_base, drive_base)')
 
     # ------------------------------------------------------------ action
     def _on_goal(self, goal):
@@ -328,7 +329,7 @@ class SkillServer(Node):
         data['frames'] = len(frames)
         return True, text, data
 
-    # ------------------------------------------------------------ move_base
+    # ------------------------------------------------------------ turn_base / drive_base
     def _on_odom(self, msg):
         p, q = msg.pose.pose.position, msg.pose.pose.orientation
         with self.odom_lock:
@@ -347,18 +348,20 @@ class SkillServer(Node):
             self.cmd_pub.publish(Twist())
             time.sleep(0.02)
 
-    def _skill_move_base(self, goal_handle, args):
+    def _skill_turn_base(self, goal_handle, args):
+        return self._run_base(lambda: self._turn(goal_handle, math.radians(args['degrees'])),
+                              'turned %.0f deg' % args['degrees'])
+
+    def _skill_drive_base(self, goal_handle, args):
+        return self._run_base(lambda: self._drive(goal_handle, args['meters']),
+                              'moved %.2f m' % args['meters'])
+
+    def _run_base(self, motion, message):
         try:
-            done = []
-            if abs(args['turn']) > 1e-6:
-                self._turn(goal_handle, math.radians(args['turn']))
-                done.append('turned %.0f deg' % args['turn'])
-            if abs(args['forward']) > 1e-6:
-                self._drive(goal_handle, args['forward'])
-                done.append('moved %.2f m' % args['forward'])
+            motion()
             od = self._fresh_odom()
-            return True, ', '.join(done), {'odom': {'x': od[0], 'y': od[1],
-                                                    'yaw_deg': math.degrees(od[2])}}
+            return True, message, {'odom': {'x': od[0], 'y': od[1],
+                                            'yaw_deg': math.degrees(od[2])}}
         finally:
             self._stop_base()   # 正常終了・失敗・キャンセルのどれでも必ず止める
 
