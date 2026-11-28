@@ -48,10 +48,14 @@ vlm_skill_server:
     gripper_gap_scale: 1.0           # 指の間隔 = joint7 * scale
     joint_states_topic: /joint_states
     # home スキルの関節角 [rad] (既定は SRDF の "zero")。実機で安全な待機姿勢に合わせて変える
+    # すべて 0 は joint2/joint3 が可動限界の端で、ここからは move_hand / look の直線経路が作れない。
+    # 実機で安全を確認して構えの姿勢 (例: [0.0, 0.8, -0.8, 0.0, 0.5, 0.0]、カメラ 30° 下向き) にする
     home_joints: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     home_speed_scale: 0.2
     # approach: link6 から指先まで [m] (既定は指の関節原点 0.1358。実機の指先までを測って合わせる)
     tcp_offset: 0.1358
+    # look: 手先カメラの光学フレーム。この原点まわりに手先を回して視線だけ変える
+    camera_frame: camera_color_optical_frame
     approach_max_travel: 0.60
     approach_min_z: -1.0             # 机の高さ (base_link 基準) が分かったら、それより少し上に
     detection_max_age: 120.0

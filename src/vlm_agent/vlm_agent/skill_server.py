@@ -11,6 +11,8 @@
              深度 (aligned_depth_to_color) があれば各物体の 3D 位置 (base_link) も返す
   approach   {object, distance}  -> 最新 detect の物体 #object へ、今の手先の向きのまま
              指先が distance 手前に来る位置まで直線で寄る (失敗時は MoveGroup で計画)
+  look       {direction, degrees} -> 手先カメラの光学中心まわりに手先を回して視線だけ変える (Cartesian)
+  shift      {direction, meters}  -> 向きはそのまま手先を base_link の前後左右上下へ平行移動 (Cartesian)
   turn_base  {degrees}  -> その場回転 \  /odom を見ながら /commands/velocity (Kobuki)
   drive_base {meters}   -> 直進       /  (差動二輪なので横移動は turn_base + drive_base)
 
@@ -90,6 +92,8 @@ class SkillServer(Node):
             'home_speed_scale': 0.2,
             # approach: link6 から指先までの距離と、指先の向き (link6 の +z)
             'tcp_offset': 0.1358,
+            # look: このフレーム (手先カメラの光学フレーム) の原点まわりに手先を回す
+            'camera_frame': 'camera_color_optical_frame',
             'approach_max_travel': 0.60,   # 1 回で手先が動いてよい距離
             'approach_min_z': -1.0,        # 目標の z (base_link) がこれ未満なら拒否 (机に刺さる防止)
             'detection_max_age': 120.0,    # これより古い detect 結果には approach しない
@@ -177,7 +181,7 @@ class SkillServer(Node):
             cancel_callback=lambda _g: CancelResponse.ACCEPT,
             callback_group=self.cb)
         self.get_logger().info('skill server ready: /vlm_agent/execute_skill '
-                               '(move_hand, gripper, home, detect, approach, turn_base, drive_base)')
+                               '(move_hand, look, shift, gripper, home, detect, approach, turn_base, drive_base)')
 
     # ------------------------------------------------------------ action
     def _on_goal(self, goal):
@@ -263,17 +267,62 @@ class SkillServer(Node):
         (tx, ty, tz), q = core.relative_hand_target(pos, rot, args)
         ok, msg, data = self._cartesian_move(goal_handle, (tx, ty, tz), q)
         if not ok:
-            return False, msg + '; try a smaller or different motion', data
+            # 並進で届かないときは台車で寄る/引くよう VLM を誘導する
+            hint = 'try a smaller or different motion'
+            if any(abs(args.get(k, 0.0)) > 1e-6 for k in ('dx', 'dy', 'dz')):
+                hint += ('; if the arm cannot reach that place, move the base instead: '
+                         'drive_base forward/backward, or turn_base then drive_base for left/right')
+            return False, msg + '; ' + hint, data
         return True, 'moved hand to (%.3f, %.3f, %.3f)' % (tx, ty, tz), data
 
+    # ------------------------------------------------------------ look
+    def _skill_look(self, goal_handle, args):
+        direction, deg = args['direction'], args['degrees']
+        hand_p, hand_q = self._hand_pose()
+        cam_p, cam_q = self._frame_pose(str(self.p('camera_frame')))
+        target_p, target_q = core.look_target(hand_p, hand_q, cam_p, cam_q, direction, deg)
+        ok, msg, data = self._cartesian_move(goal_handle, target_p, target_q)
+        if not ok:
+            if direction in ('left', 'right'):
+                hint = 'use turn_base to face further %s' % direction
+            else:
+                hint = 'try a smaller angle, or home and then look %s' % direction
+            return False, 'the arm cannot turn the camera %s by %.0f deg (%s); %s' % (
+                direction, deg, msg, hint), data
+        return True, 'camera turned %s by %.0f deg' % (direction, deg), data
+
+    # ------------------------------------------------------------ shift
+    # アームで届かないときの台車での代わり方 (VLM への誘導文)
+    SHIFT_BASE_HINT = {
+        'forward': 'use drive_base forward (positive meters), then detect again',
+        'backward': 'use drive_base backward (negative meters), then detect again',
+        'left': 'use turn_base left, drive_base, then turn back and look again',
+        'right': 'use turn_base right, drive_base, then turn back and look again',
+        'up': 'the base cannot raise the camera; use look up instead',
+        'down': 'the base cannot lower the camera; use look down instead',
+    }
+
+    def _skill_shift(self, goal_handle, args):
+        direction, m = args['direction'], args['meters']
+        hand_p, hand_q = self._hand_pose()
+        target_p, target_q = core.shift_target(hand_p, hand_q, direction, m)
+        ok, msg, data = self._cartesian_move(goal_handle, target_p, target_q)
+        if not ok:
+            return False, 'the arm cannot move the camera %s by %.2f m (%s); try a smaller ' \
+                'distance, or %s' % (direction, m, msg, self.SHIFT_BASE_HINT[direction]), data
+        return True, 'camera moved %s by %.2f m' % (direction, m), data
+
     def _hand_pose(self):
-        base, ee = str(self.p('base_frame')), str(self.p('ee_link'))
+        return self._frame_pose(str(self.p('ee_link')))
+
+    def _frame_pose(self, frame):
+        base = str(self.p('base_frame'))
         try:
-            tf = self.tf_buffer.lookup_transform(base, ee, rclpy.time.Time(),
+            tf = self.tf_buffer.lookup_transform(base, frame, rclpy.time.Time(),
                                                  timeout=rclpy.duration.Duration(seconds=1.0))
         except Exception as e:  # noqa: BLE001
-            raise RuntimeError('cannot get the hand pose %s->%s from tf (is the arm driver / '
-                               'robot_state_publisher running?): %s' % (base, ee, type(e).__name__))
+            raise RuntimeError('cannot get the pose %s->%s from tf (is the arm driver / '
+                               'robot_state_publisher running?): %s' % (base, frame, type(e).__name__))
         t, r = tf.transform.translation, tf.transform.rotation
         return (t.x, t.y, t.z), (r.x, r.y, r.z, r.w)
 

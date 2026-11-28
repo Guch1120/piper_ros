@@ -192,3 +192,63 @@ def test_gripper_state_text():
     assert held is False and 'nothing is held' in text
     assert core.gripper_state_text('open', 0.07, 0.006)[1] is None
     assert 'unknown' in core.gripper_state_text('close', None, 0.006)[0]
+
+
+# ---------------------------------------------------------------- look
+def test_look_parse_default_clamp_and_errors():
+    d = core.parse_decision('{"skill":"look","args":{"direction":"Down"}}', L)
+    assert d.args == {'direction': 'down', 'degrees': L.hand_rotation_deg}
+    d = core.parse_decision('{"skill":"look","args":{"direction":"left","degrees":-90}}', L)
+    assert d.args['degrees'] == L.hand_rotation_deg and d.warnings
+    with pytest.raises(core.DecisionError):
+        core.parse_decision('{"skill":"look","args":{"direction":"behind"}}', L)
+
+
+def _forward(q):
+    return core.quat_rotate(q, (0.0, 0.0, 1.0))   # 光学フレームの視線 (+z)
+
+
+def test_look_target_keeps_camera_and_turns_view():
+    # カメラ: base の前方 (+x) を向き、画像の右 = base の -y、画像の下 = base の -z
+    # (光学フレーム x右 y下 z奥 -> base: x=-y_b, y=-z_b, z=+x_b)
+    cam_q = core.quat_normalize((-0.5, 0.5, -0.5, 0.5))
+    assert all(abs(a - b) < 1e-9 for a, b in zip(_forward(cam_q), (1.0, 0.0, 0.0)))
+    cam_p = (0.3, 0.0, 0.4)
+    # 手先はカメラの 5 cm 後ろ、向きはカメラと同じとする (手先->カメラの相対姿勢は固定)
+    hand_p, hand_q = (0.25, 0.0, 0.4), cam_q
+    for direction, expect in (('down', (0, 0, -1)), ('up', (0, 0, 1)),
+                              ('left', (0, 1, 0)), ('right', (0, -1, 0))):
+        p, q = core.look_target(hand_p, hand_q, cam_p, cam_q, direction, 30.0)
+        # 手先とカメラの相対姿勢は固定なので、新しいカメラ姿勢 = q (hand_q == cam_q)
+        f = _forward(q)
+        # 視線が指定方向へ 30 度傾く
+        comp = sum(a * b for a, b in zip(f, expect))
+        assert abs(comp - math.sin(math.radians(30))) < 1e-9, direction
+        assert abs(f[0] - math.cos(math.radians(30))) < 1e-9, direction
+        # カメラの位置 (手先から見たカメラのオフセットを新姿勢で回したもの) は動かない
+        off = tuple(c - h for c, h in zip(cam_p, hand_p))  # base での手先->カメラ
+        # 手先座標系でのオフセットを求めて新姿勢で戻す
+        inv = (-hand_q[0], -hand_q[1], -hand_q[2], hand_q[3])
+        off_local = core.quat_rotate(inv, off)
+        new_cam = [p[i] + core.quat_rotate(q, off_local)[i] for i in range(3)]
+        assert all(abs(a - b) < 1e-9 for a, b in zip(new_cam, cam_p)), direction
+
+
+def test_catalog_mentions_look_and_base_guidance():
+    cat = core.skill_catalog(L)
+    assert '- look:' in cat and 'look left/right cannot turn' in cat and "out of the arm's reach" in cat
+
+
+# ---------------------------------------------------------------- shift
+def test_shift_parse_and_target():
+    d = core.parse_decision('{"skill":"shift","args":{"direction":"Forward"}}', L)
+    assert d.args == {'direction': 'forward', 'meters': L.hand_translation_m}
+    d = core.parse_decision('{"skill":"shift","args":{"direction":"left","meters":0.5}}', L)
+    assert d.args['meters'] == L.hand_translation_m and d.warnings
+    with pytest.raises(core.DecisionError):
+        core.parse_decision('{"skill":"shift","args":{"direction":"diagonal"}}', L)
+    q = core.quat_normalize((0.1, 0.2, 0.3, 0.9))
+    p, q2 = core.shift_target((0.2, 0.0, 0.3), q, 'right', 0.04)
+    assert p == (0.2, -0.04, 0.3) and q2 == q
+    p, _ = core.shift_target((0.2, 0.0, 0.3), q, 'up', 0.04)
+    assert abs(p[2] - 0.34) < 1e-12

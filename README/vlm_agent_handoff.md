@@ -17,7 +17,7 @@ iPhone 上の VLM(Local_Mobile_LLM)がカメラ画像を見て「次の 1 動作
 | パッケージ | 中身 |
 |---|---|
 | `src/vlm_agent_interfaces` | `ExecuteSkill.action` だけ(goal: `skill`, `args_json` / result: `success`, `message`, `result_json`) |
-| `src/vlm_agent` | `agent_node`, `skill_server`, `operator_cli`、`core.py`(ROS 非依存の検証・計算、単体テスト 25 本)、launch・config |
+| `src/vlm_agent` | `agent_node`, `skill_server`, `operator_cli`、`core.py`(ROS 非依存の検証・計算、単体テスト 29 本)、launch・config |
 | `src/iphone_llm` | 既存のブリッジ。画像変換を cv2 から Pillow に変更(GPU コンテナの cv2 が numpy 2 と非互換のため) |
 
 詳しい仕様は `src/vlm_agent/README.md` を見てください。
@@ -31,6 +31,8 @@ iPhone 上の VLM(Local_Mobile_LLM)がカメラ画像を見て「次の 1 動作
 | `home` | なし | 腕を `home_joints` へ(既定は SRDF の zero) |
 | `detect` | `prompt`(英語) | `/object_name` → `/sam3/object_list`。番号 #N・画像上の位置・3D 位置(base_link、深度画像 + tf)を返す |
 | `approach` | `object`(#N)、`distance` [m] | 最新 detect の物体へ、今の手先の向きのまま、指先が distance 手前に来る位置まで寄る。直線で行けなければ MoveGroup で計画 |
+| `look` | `direction: up\|down\|left\|right`、`degrees`(既定・最大 15°) | 手先カメラの光学中心まわりに手先を回し、カメラの位置を保ったまま視線だけ変える。回しきれないときは turn_base(左右)などへ誘導する |
+| `shift` | `direction: forward\|backward\|left\|right\|up\|down`、`meters`(既定・最大 0.05) | 向きはそのまま手先を平行移動する。届かないときは drive_base(前後)、turn_base+drive_base(左右)、look(上下)へ誘導する |
 | `turn_base` | `degrees`(左 +) | Kobuki のその場回転。最大 45°。`/odom` で閉ループ |
 | `drive_base` | `meters`(後退 −) | Kobuki の直進。最大 0.30 m。終了・失敗・中断時は必ず速度 0 を送る |
 | `done` / `fail` | `reason` | エピソードを終える |
@@ -84,7 +86,7 @@ bash setup_all.bash      # vlm_agent だけなら: bash setup/vlm_agent.bash
 
 ## 3. 確認済みのこと
 
-- 単体テスト 25 本(`cd src/vlm_agent && python3 -m pytest test -q`)。
+- 単体テスト 29 本(`cd src/vlm_agent && python3 -m pytest test -q`)。
 - 隔離した ROS ドメイン(77、localhost のみ)での通しテスト。VLM・SAM3・odom・深度カメラ・tf・joint_states・MoveIt はすべて偽物を使いました。
   - detect → open → approach → close(把持判定)→ home → done が最後まで通りました。
   - 3D 位置と approach の目標位置は、計算どおりの値になりました。
@@ -108,10 +110,13 @@ bash RUN-DOCKER-CONTAINER-NUC.bash     # ホストで。Terminator のレイア�
 | | 列 1 | 列 2 | 列 3 | 列 4 |
 |---|---|---|---|---|
 | 1 段目 | RealSense(深度を位置合わせ) | CAN 有効化 | piper シェル | SAM3 CPU ブリッジ |
-| 2 段目 | アーム脱力 | FlexBE | Kobuki シェル | SAM3+YOLOE CPU サーバ(ホスト) |
-| 3 段目 | MoveIt(実機) | piper シェル | Kobuki シェル | vlm_agent(confirm) |
-| 4 段目 | Piper アクションサーバ(横長) | | iPhone USB 転送(ホスト) | vlm operator |
+| 2 段目 | アーム脱力 | FlexBE | Kobuki コア(`kobuki_node_launch.py`) | SAM3+YOLOE CPU サーバ(ホスト) |
+| 3 段目 | MoveIt(実機) | piper シェル | Kobuki keyop(`/commands/velocity`) | vlm_agent(confirm) |
+| 4 段目 | Piper アクションサーバ | Hokuyo URG(`urg_node2_launch.py`、Ethernet) | iPhone USB 転送(ホスト) | vlm operator |
 
+- Kobuki の 3 ペインは、`oit-kobuki-ws-ros2` コンテナの `bash_dir/run_ros_cmd.sh` で実行します。`q` を押すとそのコンテナのシェルになります。
+- `base_footprint → laser` の tf は、今は出していません。Kobuki と Piper を合わせたコチャカの URDF の数値(取付位置)を実測してから入れます。スキャンを地図や nav2 で使うまでは不要です。
+- Kobuki 側の `base_footprint → base_link` は、Piper の URDF の根 `base_link` と名前がぶつかります。同じドメインで両方を動かす前に、扱いを決めてください。
 - 起動の順番: CAN 有効化 → RealSense → MoveIt → Piper アクションサーバ → SAM3 サーバ(「gRPCサーバー起動」と出るまで十数秒かかる)→ SAM3 ブリッジ → vlm_agent → operator。
 - SAM3 サーバ: `docker/scripts/sam3-cpu-server.bash` → `sam3/docker/cpu/run_server.bash` を使います。イメージは `sam3-cpu-server:local`、モデルは `~/.cache/huggingface` です。Terminator を閉じるとサーバも止まります。
 - SAM3 ブリッジ: `sam3/grpc_sam3/ros2/sam3_bridge_node.py` を python3 で直接実行します。出力は `/sam3/object_list` と `/sam3/objects`(3D 付きの JSON)で、`detect` はこれを使います。
@@ -153,7 +158,7 @@ bash RUN-DOCKER-CONTAINER-NUC.bash     # ホストで。Terminator のレイア�
 
 - [ ] `move_hand`: Piper 実機での Cartesian 経路と、`hand_speed_scale` の速さ
 - [ ] `gripper`: 開き値 0.099 が実機の全開に合うか、`gripper_hold_gap`(6 mm)のしきい値
-- [ ] `home_joints`: 関節角すべて 0 が安全な待機姿勢か
+- [ ] `home_joints`: すべて 0 は joint2 と joint3 が可動限界の端にあり、ここからは `move_hand` も `look` も動けません(MoveIt の FakeSystem で確認)。構えの姿勢(例: `[0, 0.8, -0.8, 0, 0.5, 0]`)を実機で確かめて設定してください
 - [ ] `tcp_offset`: link6 から指先まで。既定は 0.1358 m(指の関節原点)なので、実測で合わせる
 - [ ] `approach_min_z`: 机の高さが分かったら、それより少し上に設定する
 - [ ] `detect` の 3D 位置

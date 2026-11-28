@@ -9,6 +9,14 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 TERMINAL_SKILLS = ('done', 'fail')
+# look の向き -> カメラ光学フレーム (x 右, y 下, z 奥) のどの軸まわりに何の符号で回すか。
+# x 軸まわり +θ で視線 (z) は -y (上) へ、y 軸まわり +θ で視線は +x (右) へ向く。
+# shift の向き -> base_frame (x 前, y 左, z 上) の単位ベクトル
+SHIFT_DIRECTIONS = {'forward': (1.0, 0.0, 0.0), 'backward': (-1.0, 0.0, 0.0),
+                    'left': (0.0, 1.0, 0.0), 'right': (0.0, -1.0, 0.0),
+                    'up': (0.0, 0.0, 1.0), 'down': (0.0, 0.0, -1.0)}
+LOOK_DIRECTIONS = {'up': ((1.0, 0.0, 0.0), 1.0), 'down': ((1.0, 0.0, 0.0), -1.0),
+                   'right': ((0.0, 1.0, 0.0), 1.0), 'left': ((0.0, 1.0, 0.0), -1.0)}
 
 
 @dataclass
@@ -51,6 +59,14 @@ def skill_catalog(limits: Limits) -> str:
         f'(robot base frame: x=forward, y=left, z=up; each |value| <= {t}), '
         f'droll, dpitch, dyaw in degrees (about the gripper\'s own axes; each |value| <= {r}). '
         f'Omitted args are 0.',
+        f'- look: turn the wrist camera to see more up, down, left or right, keeping the camera in '
+        f'place and without moving the base. args: {{"direction": "up"|"down"|"left"|"right", '
+        f'"degrees": <optional, 1..{r}, default {r}>}}. Use this first to change the view, e.g. '
+        f'"down" when you only see the ceiling or wall, or to look around the table.',
+        f'- shift: move the wrist camera (the whole hand) without changing where it points, to see '
+        f'from a slightly different place. args: {{"direction": "forward"|"backward"|"left"|"right"'
+        f'|"up"|"down" (robot directions), "meters": <optional, 0.01..{t}, default {t}>}}. '
+        f'If the arm cannot go further, it tells you to move the base instead.',
         '- gripper: open or close the gripper. args: {"command": "open"} or {"command": "close"}. '
         'Returns the gap between the fingers; after "close" it tells whether something is held.',
         '- home: move the arm back to its home pose. args: {}. Use it when the arm is in an odd '
@@ -64,11 +80,14 @@ def skill_catalog(limits: Limits) -> str:
         f'reach it. args: {{"object": <N, default 1>, "distance": <0..{limits.approach_distance_m}, '
         f'default 0.05>}}. Point the gripper first (move_hand rotation), open it, then approach. '
         f'Run detect again after the base moved.',
-        f'- turn_base: rotate the mobile base in place. args: {{"degrees": <left is +, right is -, '
-        f'|degrees| <= {y}>}}. The base cannot move sideways: to reach something on the left or '
-        f'right, turn first, look again, then drive.',
+        f'- turn_base: rotate the whole robot (mobile base) in place. args: {{"degrees": <left is +, '
+        f'right is -, |degrees| <= {y}>}}. Use it only when look left/right cannot turn the camera '
+        f'far enough, or to search another direction of the room. It does not tilt the camera up '
+        f'or down. The base cannot move sideways: to reach something on the left or right, turn '
+        f'first, look again, then drive.',
         f'- drive_base: drive the mobile base straight. args: {{"meters": <forward is +, '
-        f'backward is -, |meters| <= {f}>}}.',
+        f'backward is -, |meters| <= {f}>}}. Use it when the target is out of the arm\'s reach '
+        f'(move_hand or approach reports it cannot reach), then detect again.',
         '- done: the task is complete. args: {"reason": "..."}',
         '- fail: the task cannot be completed. args: {"reason": "..."}',
     ])
@@ -224,6 +243,29 @@ def parse_decision(text: str, limits: Limits) -> Decision:
         dist = _clamp('distance', dist, limits.approach_distance_m, warnings)
         return Decision(skill, {'object': n_int, 'distance': dist}, thought, warnings)
 
+    if skill == 'look':
+        _warn_unknown(args, ('direction', 'degrees'), warnings)
+        direction = str(args.get('direction', '')).strip().lower()
+        if direction not in LOOK_DIRECTIONS:
+            raise DecisionError('look needs "direction": one of up, down, left, right')
+        deg = abs(_num(args, 'degrees', warnings)) if 'degrees' in args else limits.hand_rotation_deg
+        if deg < 1e-6:
+            deg = limits.hand_rotation_deg
+        deg = _clamp('degrees', deg, limits.hand_rotation_deg, warnings)
+        return Decision(skill, {'direction': direction, 'degrees': deg}, thought, warnings)
+
+    if skill == 'shift':
+        _warn_unknown(args, ('direction', 'meters'), warnings)
+        direction = str(args.get('direction', '')).strip().lower()
+        if direction not in SHIFT_DIRECTIONS:
+            raise DecisionError('shift needs "direction": one of forward, backward, left, right, '
+                                'up, down')
+        m = abs(_num(args, 'meters', warnings)) if 'meters' in args else limits.hand_translation_m
+        if m < 1e-6:
+            m = limits.hand_translation_m
+        m = _clamp('meters', m, limits.hand_translation_m, warnings)
+        return Decision(skill, {'direction': direction, 'meters': m}, thought, warnings)
+
     if skill == 'turn_base':
         _warn_unknown(args, ('degrees',), warnings)
         deg = _clamp('degrees', _num(args, 'degrees', warnings), limits.base_turn_deg, warnings)
@@ -242,7 +284,7 @@ def parse_decision(text: str, limits: Limits) -> Decision:
         return Decision(skill, {'reason': str(args.get('reason', thought)).strip()},
                         thought, warnings)
 
-    raise DecisionError(f'unknown skill "{skill}"; use one of move_hand, gripper, detect, '
+    raise DecisionError(f'unknown skill "{skill}"; use one of move_hand, look, shift, gripper, detect, '
                         f'home, approach, turn_base, drive_base, done, fail')
 
 
@@ -334,6 +376,36 @@ def quat_rotate(q: Quat, v: Tuple[float, float, float]) -> Tuple[float, float, f
     qc = (-q[0], -q[1], -q[2], q[3])
     r = quat_multiply(quat_multiply(q, (v[0], v[1], v[2], 0.0)), qc)
     return (r[0], r[1], r[2])
+
+
+def quat_from_axis_angle(axis, angle: float) -> Quat:
+    n = math.sqrt(sum(c * c for c in axis)) or 1.0
+    s = math.sin(angle / 2) / n
+    return (axis[0] * s, axis[1] * s, axis[2] * s, math.cos(angle / 2))
+
+
+def shift_target(hand_p, hand_q: Quat, direction: str,
+                 meters: float) -> Tuple[Tuple[float, float, float], Quat]:
+    """shift: 向きはそのまま、手先 (とカメラ) を base_frame の direction へ meters 平行移動。"""
+    v = SHIFT_DIRECTIONS[direction]
+    return (hand_p[0] + v[0] * meters, hand_p[1] + v[1] * meters,
+            hand_p[2] + v[2] * meters), hand_q
+
+
+def look_target(hand_p, hand_q: Quat, cam_p, cam_q: Quat, direction: str,
+                degrees: float) -> Tuple[Tuple[float, float, float], Quat]:
+    """look: カメラの位置を保ったまま視線を direction へ degrees 回す手先 (ee_link) の目標姿勢。
+
+    hand_*/cam_* は base_frame から見た手先とカメラ光学フレームの姿勢。手先ごとカメラの
+    光学中心まわりに回す (回転 R = q_cam * R_axis * q_cam^-1 を base_frame で左から掛ける)。
+    """
+    axis, sign = LOOK_DIRECTIONS[direction]
+    world_axis = quat_rotate(cam_q, axis)
+    d = quat_from_axis_angle(world_axis, sign * math.radians(degrees))
+    rel = (hand_p[0] - cam_p[0], hand_p[1] - cam_p[1], hand_p[2] - cam_p[2])
+    r = quat_rotate(d, rel)
+    new_p = (cam_p[0] + r[0], cam_p[1] + r[1], cam_p[2] + r[2])
+    return new_p, quat_normalize(quat_multiply(d, hand_q))
 
 
 def transform_point(translation, rotation: Quat, p) -> Tuple[float, float, float]:

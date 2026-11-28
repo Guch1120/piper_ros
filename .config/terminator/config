@@ -301,6 +301,39 @@
     scrollback_lines = 5000
     use_custom_command = True
     custom_command = bash ./docker/scripts/exec-in-docker-container.bash piper-humble-dev bash /ros2_ws/run_ros_cmd.sh python3 -u /ros2_ws/sam3/grpc_sam3/ros2/sam3_bridge_node.py --ros-args -p grpc_host:=localhost -p world_frame:=base_link -p use_3d:=true
+  [[cmd_kobuki_core]]
+    background_color = "#300a24"
+    background_darkness = 0.9
+    background_type = transparent
+    cursor_color = "#aaaaaa"
+    font = Monospace 10
+    foreground_color = "#ffffff"
+    show_titlebar = False
+    scrollback_lines = 5000
+    use_custom_command = True
+    custom_command = bash ./docker/scripts/exec-in-docker-container.bash oit-kobuki-ws-ros2 bash /home/kobuki/kobuki_ws/bash_dir/run_ros_cmd.sh ros2 launch kobuki_navigation kobuki_node_launch.py
+  [[cmd_kobuki_keyop]]
+    background_color = "#300a24"
+    background_darkness = 0.9
+    background_type = transparent
+    cursor_color = "#aaaaaa"
+    font = Monospace 10
+    foreground_color = "#ffffff"
+    show_titlebar = False
+    scrollback_lines = 5000
+    use_custom_command = True
+    custom_command = bash ./docker/scripts/exec-in-docker-container.bash oit-kobuki-ws-ros2 bash /home/kobuki/kobuki_ws/bash_dir/run_ros_cmd.sh ros2 run kobuki_keyop kobuki_keyop_node cmd_vel:=/commands/velocity
+  [[cmd_kobuki_urg]]
+    background_color = "#300a24"
+    background_darkness = 0.9
+    background_type = transparent
+    cursor_color = "#aaaaaa"
+    font = Monospace 10
+    foreground_color = "#ffffff"
+    show_titlebar = False
+    scrollback_lines = 5000
+    use_custom_command = True
+    custom_command = bash ./docker/scripts/exec-in-docker-container.bash oit-kobuki-ws-ros2 bash /home/kobuki/kobuki_ws/bash_dir/run_ros_cmd.sh ros2 launch kobuki_navigation urg_node2_launch.py
 [layouts]
   [[default]]
     [[[window0]]]
@@ -595,7 +628,7 @@
       type = Terminal
       parent = child14
       order = 0
-      profile = cmd_shell_kobuki
+      profile = cmd_kobuki_core
       uuid = 05d69b32-09b2-42ab-9e60-fe24349aafb7
     [[[terminal16]]]
       type = Terminal
@@ -643,7 +676,7 @@
       type = Terminal
       parent = child22
       order = 0
-      profile = cmd_shell_kobuki
+      profile = cmd_kobuki_keyop
       uuid = d4e99ae4-1e34-4729-93d6-dad1dfa47937
     [[[terminal24]]]
       type = Terminal
@@ -657,12 +690,24 @@
       order = 1
       position = 960
       ratio = 0.5013054830287206
+    [[[child30]]]
+      type = HPaned
+      parent = child25
+      order = 0
+      position = 478
+      ratio = 0.5
     [[[terminal26]]]
       type = Terminal
-      parent = child25
+      parent = child30
       order = 0
       profile = cmd_piper_start_action
       uuid = d9cb9d5a-d5c8-4cea-8c16-70531c094198
+    [[[terminal31]]]
+      type = Terminal
+      parent = child30
+      order = 1
+      profile = cmd_kobuki_urg
+      uuid = b8cebec6-97f5-4265-a755-b54577e261b2
     [[[child27]]]
       type = HPaned
       parent = child25

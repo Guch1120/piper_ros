@@ -9,6 +9,8 @@ iPhone 上の VLM(`Local_LLM_by_using_MobilePhone`)に、カメラ画像を見�
    ▼  /vlm_agent/execute_skill (vlm_agent_interfaces/action/ExecuteSkill)
  下位層  skill_server
    move_hand  手先の相対移動      MoveIt compute_cartesian_path + execute_trajectory(直線補間)
+   look       視線を上下左右へ    手先カメラの光学中心まわりに手先を回す(カメラの位置は動かない、直線補間)
+   shift      視点を平行移動      向きはそのまま手先を base_link の前後左右上下へ(直線補間)
    gripper    開/閉 + 把持判定    MoveIt move_action(gripper グループ joint7)、/joint_states の開き幅
    home       腕を待機姿勢へ      MoveIt move_action(home_joints)
    detect     物体認識 + 3D 位置  /object_name → /sam3/object_list(SAM3 + YOLOE)、aligned depth + tf
@@ -30,12 +32,27 @@ VLM は 1 ステップに 1 つ、次の形の JSON を返します。
 | skill | 引数 | 上限(`limits.*`) |
 |---|---|---|
 | move_hand | `dx, dy, dz` [m](base_link: x 前、y 左、z 上)、`droll, dpitch, dyaw` [deg](手先自身の軸) | 0.05 m / 15° |
+| look | `direction: up \| down \| left \| right`、`degrees` [deg](省略時は上限) | 15°(`limits.hand_rotation_deg`) |
+| shift | `direction: forward \| backward \| left \| right \| up \| down`(ロボット基準)、`meters`(省略時は上限) | 0.05 m(`limits.hand_translation_m`) |
 | turn_base | `degrees` [deg](左が +)。その場で回転 | 45° |
 | drive_base | `meters` [m](後退は −)。直進 | 0.30 m |
 | gripper | `command: open \| close` | — |
 | home | なし | — |
 | detect | `prompt`(英語の物体名) | — |
 | approach | `object`(detect 結果の番号 #N、既定 1)、`distance` [m](指先を物体の手前に残す距離、既定 0.05) | 0.15 m(手先の移動は `approach_max_travel` 0.6 m まで) |
+
+### 視点の変え方(手先カメラ)
+
+カメラはグリッパに付いているので、視点を変えるにはまずアーム(`look` で向き、`shift` で位置)を使います。台車は使いません。
+
+- `look`: カメラの位置を保ったまま、視線を上下左右へ回します。
+  - アームで回しきれないときは、結果文で VLM を誘導します。左右なら `turn_base` を、上下なら角度を小さくするか `home` を勧めます。
+- `shift`: カメラの向きを保ったまま、ロボット基準の前後左右上下へ動かします。
+  - アームで届かないときは、結果文で台車での代わり方を伝えます。前後なら `drive_base`、左右なら `turn_base` してから `drive_base` です。上下は台車では代われないので `look` を勧めます。
+- `turn_base`: VLM への説明では「look left/right で足りないとき、または部屋の別の方向を探すときに使う」としています。
+- `drive_base`: VLM への説明では「腕が届かないとき(move_hand / approach が届かないと返したとき)に使う」としています。
+  - `move_hand` の並進が失敗したときの結果文でも、台車で寄る/引くよう誘導します。
+- `camera_frame`(既定 `camera_color_optical_frame`)の tf が必要です。
 
 Kobuki は差動二輪で横に動けないため、左右の物体へは `turn_base` で向きを変え、画像を見直してから `drive_base` で近づきます(1 手に 1 動作)。
 
@@ -136,6 +153,11 @@ cd src/vlm_agent && python3 -m pytest test -q
 ```
 
 ## 未検証(実機で要確認)
+
+- **home_joints**: 既定のすべて 0 の姿勢では、joint2(0〜3.14)と joint3(-2.967〜0)が可動限界の端にあります。
+  - この姿勢からは `move_hand` も `look` も直線経路が作れません(MoveIt の FakeSystem で 0% を確認)。
+  - 構えの姿勢、たとえば `[0, 0.8, -0.8, 0, 0.5, 0]` では、`look` と `move_hand` が通りました(カメラは 30° 下向き)。
+  - 実機で安全を確かめたうえで、構えの姿勢を `home_joints` に設定してください。
 
 - move_hand: Piper 実機での Cartesian 経路と、`hand_speed_scale`(軌道時間を 1/scale 倍に引き伸ばす)の速さ
 - gripper: 開閉値 `gripper_open` / `gripper_close`(0.099 / 0.0。joint7 = 指の間隔で、xacro と SRDF "open" の上限が 0.099)と、把持判定のしきい値 `gripper_hold_gap`
