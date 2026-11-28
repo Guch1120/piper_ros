@@ -1,0 +1,518 @@
+#!/usr/bin/env python3
+"""地図作り: keyop で走らせながら、地点 (ノード) とそのつながり (エッジ) を記録する。
+
+ノードを作るタイミング
+  - 自動: 最後に記録した地点から node_spacing [m] 離れたとき (auto_capture)。
+          既存ノードの revisit_radius 以内なら新しく作らず、そのノードへつなぐだけ。
+  - 手動: /vlm_topo_nav/capture (std_msgs/String) を受けたとき (builder_cli の Enter)。
+          文字列は VLM へのヒント (空でよい)。
+1 ノードの記録 (どちらも同じ)
+  1. /odom の速度がほぼ 0 になるまで待つ (動いている間は撮らない。状態は waiting_stop)
+  2. iPhone の VLM に画像を見せ、場所の名前・説明・目印になる物の名前を答えさせる
+  3. その名前 (+ floor) を SAM3 (/object_name_list) に渡し、/sam3/objects から位置を集める
+  4. 画像を保存し、ノードを追加して直前のノードとつなぎ、graph.json を保存する
+
+入力:  /odom (nav_msgs/Odometry), カメラ画像, /sam3/objects (String JSON), /sam3/object_list
+       /vlm_topo_nav/capture (std_msgs/String)  手動記録 (中身はヒント)
+       /vlm_topo_nav/auto    (std_msgs/Bool)    距離による自動記録の有効/無効
+出力:  /vlm_topo_nav/status  (String JSON, latched)
+       /vlm_topo_nav/graph   (String JSON, latched)  地図全体
+       /vlm_topo_nav/markers (visualization_msgs/MarkerArray, latched)  RViz 表示用
+       <map_dir>/<map_name>/graph.json と images/node_XXX.jpg
+"""
+import json
+import math
+import os
+import queue
+import threading
+import time
+from datetime import datetime
+
+import rclpy
+from geometry_msgs.msg import Point
+from nav_msgs.msg import Odometry
+from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.executors import MultiThreadedExecutor
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
+from sam3_bridge.msg import Sam3ObjectArray, StringArray
+from sensor_msgs.msg import CompressedImage, Image
+from std_msgs.msg import Bool, String
+from visualization_msgs.msg import Marker, MarkerArray
+
+from vlm_agent.imageutil import to_jpeg
+from vlm_topo_nav import labeling
+from vlm_topo_nav.graph import (Landmark, Pose2D, StillDetector, TopoGraph, capture_decision,
+                                odom_position, yaw_from_quat)
+
+
+class MapBuilder(Node):
+    def __init__(self):
+        super().__init__('vlm_topo_map_builder')
+        defaults = {
+            'map_dir': '/ros2_ws/maps/vlm_topo_nav',
+            'map_name': '',                    # 空なら日時 (例: 20261129_153000)
+            'resume': False,                   # 既存の graph.json に続けて書く (odom の原点が同じときだけ)
+            'odom_topic': '/odom',
+            'frame': 'odom',
+            'image_topic': '/camera/camera/color/image_raw',
+            'image_topic_type': 'auto',        # auto | raw | compressed
+            'auto_capture': True,
+            'node_spacing': 1.0,               # [m] 自動で記録する間隔
+            'revisit_radius': 0.6,             # [m] 既存ノードにこれより近ければ新しく作らない
+            'still_linear': 0.02,              # [m/s] これ以下を「止まっている」とする
+            'still_angular': 0.05,             # [rad/s]
+            'still_hold_sec': 0.5,             # 止まった状態がこの時間続いたら撮る
+            'llm_request_topic': '/iphone_llm/request',
+            'llm_response_topic': '/iphone_llm/response',
+            'llm_timeout': 120.0,
+            'llm_max_tokens': 200,
+            'llm_temperature': 0.1,
+            'llm_max_width': 640,
+            'llm_retries': 1,                  # 応答が読めなかったときに聞き直す回数
+            'max_objects': 6,
+            'sam3_prompts_topic': '/object_name_list',
+            'sam3_objects_topic': '/sam3/objects',
+            'sam3_list_topic': '/sam3/object_list',
+            'detect_frames': 4,                # この数のフレームを集めて代表を選ぶ
+            'detect_timeout': 15.0,
+            'detect_switch_sec': 1.0,          # プロンプトを変えてから、この時間の結果は捨てる
+            'detect_min_score': 0.3,
+            'detect_floor': True,
+            'floor_prompt': 'floor',
+            # 位置の基準 (sam3_bridge_node の world_frame、アームの base_link) の、Kobuki
+            # (odom の子フレーム) から見た [x, y, yaw]。base_footprint -> base_link の tf が無いので与える
+            'arm_base_offset': [0.0, 0.0, 0.0],
+        }
+        for k, v in defaults.items():
+            self.declare_parameter(k, v)
+        self.p = lambda k: self.get_parameter(k).value
+
+        name = str(self.p('map_name')) or datetime.now().strftime('%Y%m%d_%H%M%S')
+        self.map_root = os.path.join(str(self.p('map_dir')), name)
+        self.graph_path = os.path.join(self.map_root, 'graph.json')
+        os.makedirs(os.path.join(self.map_root, 'images'), exist_ok=True)
+        if bool(self.p('resume')) and os.path.exists(self.graph_path):
+            self.graph = TopoGraph.load(self.graph_path)
+            self.get_logger().warning(
+                'resumed %s (%d nodes). odom の原点が前回と同じでないと位置がずれます'
+                % (self.graph_path, len(self.graph.nodes)))
+        else:
+            self.graph = TopoGraph(frame=str(self.p('frame')))
+
+        self.cb = ReentrantCallbackGroup()
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                             reliability=ReliabilityPolicy.RELIABLE)
+        self.status_pub = self.create_publisher(String, '/vlm_topo_nav/status', latched)
+        self.graph_pub = self.create_publisher(String, '/vlm_topo_nav/graph', latched)
+        self.marker_pub = self.create_publisher(MarkerArray, '/vlm_topo_nav/markers', latched)
+        self.llm_pub = self.create_publisher(String, str(self.p('llm_request_topic')), 10)
+        self.prompts_pub = self.create_publisher(StringArray, str(self.p('sam3_prompts_topic')), 1)
+
+        self.lock = threading.Lock()
+        self.odom = None               # (Pose2D, linear, angular, monotonic)
+        self.still = StillDetector(float(self.p('still_linear')), float(self.p('still_angular')),
+                                   float(self.p('still_hold_sec')))
+        self.auto = bool(self.p('auto_capture'))
+        self.current = None            # 今いる (最後に記録 / 再訪した) ノード id
+        self.last_pose = None          # そのときの姿勢 (自動記録の距離の基準)
+        self.busy = False              # 記録中 (自動記録を重ねない)
+        self.requests = queue.Queue()
+        self.llm_waiting = {}
+        self.llm_seq = 0
+        self.det_frames = None         # 収集中なら [(monotonic, objs)]
+        self.det_size = (0, 0)
+        self.image = None
+
+        self.create_subscription(Odometry, str(self.p('odom_topic')), self._on_odom, 20,
+                                 callback_group=self.cb)
+        self.create_subscription(String, str(self.p('llm_response_topic')), self._on_llm, 10,
+                                 callback_group=self.cb)
+        self.create_subscription(String, str(self.p('sam3_objects_topic')), self._on_sam3, 5,
+                                 callback_group=self.cb)
+        self.create_subscription(Sam3ObjectArray, str(self.p('sam3_list_topic')),
+                                 self._on_sam3_list, 5, callback_group=self.cb)
+        self.create_subscription(String, '/vlm_topo_nav/capture', self._on_capture, 10,
+                                 callback_group=self.cb)
+        self.create_subscription(Bool, '/vlm_topo_nav/auto', self._on_auto, 10,
+                                 callback_group=self.cb)
+        topic = str(self.p('image_topic'))
+        compressed = (str(self.p('image_topic_type')) == 'compressed' or
+                      (str(self.p('image_topic_type')) == 'auto' and
+                       topic.rstrip('/').endswith('compressed')))
+        self.create_subscription(CompressedImage if compressed else Image, topic,
+                                 lambda m, c=compressed: self._on_image(m, c),
+                                 qos_profile_sensor_data, callback_group=self.cb)
+
+        self.worker = threading.Thread(target=self._worker, daemon=True)
+        self.worker.start()
+        self._publish_graph()
+        self._status('ready')
+        self.get_logger().info('map: %s (auto_capture=%s, spacing=%.2f m). 手動記録: '
+                               'ros2 run vlm_topo_nav builder_cli で Enter'
+                               % (self.graph_path, self.auto, float(self.p('node_spacing'))))
+
+    # ------------------------------------------------------------ callbacks
+    def _on_odom(self, msg):
+        q = msg.pose.pose.orientation
+        pose = Pose2D(msg.pose.pose.position.x, msg.pose.pose.position.y,
+                      yaw_from_quat(q.x, q.y, q.z, q.w))
+        lin, ang = msg.twist.twist.linear.x, msg.twist.twist.angular.z
+        now = time.monotonic()
+        with self.lock:
+            self.odom = (pose, lin, ang, now)
+            self.still.update(lin, ang, now)
+            if not self.auto or self.busy:
+                return
+            if self.last_pose is None and self.graph.nodes and self.current is None:
+                return   # resume 直後: 最初の手動記録で位置を決める
+            kind, nid = capture_decision(self.graph, pose, self.last_pose,
+                                         float(self.p('node_spacing')),
+                                         float(self.p('revisit_radius')))
+            if kind == 'none':
+                return
+            if kind == 'revisit':
+                prev, self.current, self.last_pose = self.current, nid, pose
+                if prev is not None and prev != nid:
+                    self.graph.connect(prev, nid)
+                    changed = True
+                else:
+                    changed = False
+            else:
+                self.busy = True
+                self.requests.put({'trigger': 'distance', 'hint': ''})
+                return
+        if kind == 'revisit':
+            self.get_logger().info('revisit node %d (from %s)' % (nid, prev))
+            if changed:
+                self._save()
+            self._status('revisit', node=nid)
+
+    def _on_capture(self, msg):
+        with self.lock:
+            self.busy = True
+        self.requests.put({'trigger': 'manual', 'hint': msg.data})
+
+    def _on_auto(self, msg):
+        with self.lock:
+            self.auto = bool(msg.data)
+        self.get_logger().info('auto_capture = %s' % self.auto)
+        self._status('ready')
+
+    def _on_image(self, msg, compressed):
+        self.image = (msg, compressed)
+
+    def _on_llm(self, msg):
+        try:
+            resp = json.loads(msg.data)
+        except json.JSONDecodeError:
+            return
+        with self.lock:
+            slot = self.llm_waiting.get(resp.get('id'))
+        if slot is not None:
+            slot[1] = resp
+            slot[0].set()
+
+    def _on_sam3(self, msg):
+        with self.lock:
+            if self.det_frames is None:
+                return
+            try:
+                objs = json.loads(msg.data)
+            except json.JSONDecodeError:
+                return
+            self.det_frames.append((time.monotonic(), objs if isinstance(objs, list) else []))
+
+    def _on_sam3_list(self, msg):
+        self.det_size = (int(msg.width), int(msg.height))
+
+    # ------------------------------------------------------------ 記録
+    def _worker(self):
+        while rclpy.ok():
+            try:
+                req = self.requests.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            # 溜まった要求はまとめて 1 回 (手動があれば手動を優先)
+            while not self.requests.empty():
+                nxt = self.requests.get_nowait()
+                if nxt['trigger'] == 'manual':
+                    req = nxt
+            try:
+                self._capture(req['trigger'], req['hint'])
+            except Exception as e:  # noqa: BLE001
+                self.get_logger().error('capture failed: %s: %s' % (type(e).__name__, e))
+                self._status('error', reason='%s: %s' % (type(e).__name__, e))
+            finally:
+                with self.lock:
+                    self.busy = False
+
+    def _capture(self, trigger, hint):
+        if self.odom is None:
+            raise RuntimeError('no odom on %s (is kobuki_node running?)' % self.p('odom_topic'))
+        # 1. 止まるまで待つ
+        announced = False
+        while True:
+            with self.lock:
+                still = self.still.is_still(time.monotonic())
+                pose = self.odom[0]
+            if still:
+                break
+            if not announced:
+                self.get_logger().info('[%s] 停止待ち: ロボットを止めてください' % trigger)
+                self._status('waiting_stop', trigger=trigger)
+                announced = True
+            time.sleep(0.05)
+        if trigger == 'distance':
+            kind, nid = capture_decision(self.graph, pose, None, 0.0,
+                                         float(self.p('revisit_radius')))
+            if kind == 'revisit':   # 止まるまでに既存ノードの近くへ来た
+                with self.lock:
+                    prev, self.current, self.last_pose = self.current, nid, pose
+                    if prev is not None:
+                        self.graph.connect(prev, nid)
+                self._save()
+                self._status('revisit', node=nid)
+                return
+        nid = (max(self.graph.nodes) + 1) if self.graph.nodes else 0
+        # 2. 画像を保存
+        image_rel = self._save_image(nid)
+        # 3. VLM にラベルを付けさせる
+        self._status('labeling', trigger=trigger, node=nid)
+        place, desc, names, reply, err = self._label(hint)
+        # 4. SAM3 で位置を確かめる
+        prompts = list(names)
+        floor = labeling.normalize_name(str(self.p('floor_prompt')))
+        if bool(self.p('detect_floor')) and floor not in prompts:
+            prompts.append(floor)
+        frames, det_note = [], ''
+        if prompts:
+            self._status('detecting', node=nid, prompts=prompts)
+            frames, det_note = self._detect(prompts)
+        agg = labeling.aggregate_detections(frames, prompts, float(self.p('detect_min_score')))
+        offset = tuple(float(v) for v in self.p('arm_base_offset'))
+        landmarks, missing = [], []
+        for n in names:
+            d = agg.get(n)
+            if d is None:
+                missing.append(n)
+                continue
+            pos = [round(float(v), 3) for v in d['pos']] if d.get('pos') else None
+            landmarks.append(Landmark(name=n, score=round(d['score'], 3), pos_robot=pos,
+                                      pos_odom=odom_position(pose, pos, offset),
+                                      centroid_px=d.get('centroid'), count=d.get('count', 1)))
+        w, h = self.det_size
+        fr = labeling.floor_ratio(frames, floor, w, h) if floor in prompts and frames else None
+        if err:
+            desc = (desc + ' ' if desc else '') + '(VLM error: %s)' % err
+        if det_note:
+            desc = (desc + ' ' if desc else '') + '(SAM3: %s)' % det_note
+        # 5. ノードを追加してつなぐ
+        with self.lock:
+            node = self.graph.add_node(pose, trigger=trigger, place=place, description=desc,
+                                       landmarks=landmarks, not_found=missing, floor_ratio=fr,
+                                       image=image_rel, vlm_reply=reply)
+            prev = self.current
+            if prev is not None:
+                self.graph.connect(prev, node.id)
+            self.current, self.last_pose = node.id, pose
+        self._save()
+        summary = ', '.join('%s%s' % (lm.name, '' if lm.pos_odom else '(no 3D)')
+                            for lm in landmarks) or '-'
+        self.get_logger().info(
+            'node %d [%s] at (%.2f, %.2f, %.0f deg): place="%s" landmarks=%s not_found=%s floor=%s'
+            % (node.id, trigger, pose.x, pose.y, math.degrees(pose.yaw), place, summary,
+               missing or '-', fr))
+        self._status('saved', node=node.id, place=place, landmarks=[lm.name for lm in landmarks],
+                     not_found=missing, floor_ratio=fr, connected_to=prev)
+
+    def _save_image(self, nid):
+        img = self.image
+        if img is None:
+            return ''
+        try:
+            data = to_jpeg(img[0], img[1], int(self.p('llm_max_width')))
+        except Exception as e:  # noqa: BLE001
+            self.get_logger().warning('image save failed: %s' % e)
+            return ''
+        rel = os.path.join('images', 'node_%03d.jpg' % nid)
+        with open(os.path.join(self.map_root, rel), 'wb') as f:
+            f.write(data)
+        return rel
+
+    def _label(self, hint):
+        """戻り値: (place, description, objects, 生の応答, エラー文 or '')"""
+        max_obj = int(self.p('max_objects'))
+        prompt = labeling.build_label_prompt(max_obj, hint)
+        reply, err = '', ''
+        for _ in range(1 + int(self.p('llm_retries'))):
+            resp = self._ask_vlm(prompt)
+            if not resp.get('ok'):
+                err = 'request failed: %s' % resp.get('error')
+                continue
+            reply = resp.get('content', '')
+            try:
+                place, desc, names = labeling.parse_label(reply, max_obj)
+                return place, desc, names, reply, ''
+            except labeling.LabelError as e:
+                err = 'invalid reply: %s' % e
+                prompt = labeling.build_label_prompt(max_obj, hint) + \
+                    '\nYour previous reply could not be read (%s). Reply with JSON only.' % e
+        self.get_logger().warning('VLM labeling failed: %s (reply: %r)' % (err, reply[:200]))
+        return '', '', [], reply, err
+
+    def _ask_vlm(self, prompt):
+        with self.lock:
+            self.llm_seq += 1
+            rid = 'vlm_topo_nav-%d-%d' % (os.getpid(), self.llm_seq)
+        req = {'id': rid, 'prompt': prompt, 'system': labeling.SYSTEM_PROMPT,
+               'max_tokens': int(self.p('llm_max_tokens')),
+               'temperature': float(self.p('llm_temperature')),
+               'max_width': int(self.p('llm_max_width')),
+               'image_topic': str(self.p('image_topic')),
+               'image_topic_type': str(self.p('image_topic_type')), 'use_image': True}
+        for attempt in range(5):
+            ev = threading.Event()
+            slot = [ev, None]
+            with self.lock:
+                self.llm_waiting[rid] = slot
+            try:
+                self.llm_pub.publish(String(data=json.dumps(req, ensure_ascii=False)))
+                if not ev.wait(float(self.p('llm_timeout'))):
+                    return {'ok': False, 'error': 'no reply from iphone_llm bridge in %.0fs '
+                            '(is it running?)' % float(self.p('llm_timeout'))}
+            finally:
+                with self.lock:
+                    self.llm_waiting.pop(rid, None)
+            resp = slot[1] or {}
+            if resp.get('ok') or 'busy' not in str(resp.get('error', '')):
+                return resp
+            time.sleep(1.0 + attempt)   # ブリッジが他の要求 (vlm_agent など) を処理中
+        return resp
+
+    def _detect(self, prompts):
+        """SAM3 にプロンプトを渡して、detect_frames 個の結果を集める。戻り値: (frames, 注記)"""
+        switch = float(self.p('detect_switch_sec'))
+        need = max(1, int(self.p('detect_frames')))
+        with self.lock:
+            self.det_frames = []
+        t0 = time.monotonic()
+        self.prompts_pub.publish(StringArray(data=prompts))
+        deadline = t0 + float(self.p('detect_timeout'))
+        try:
+            while time.monotonic() < deadline:
+                with self.lock:
+                    got = [objs for t, objs in self.det_frames if t >= t0 + switch]
+                if len(got) >= need:
+                    return got, ''
+                time.sleep(0.05)
+        finally:
+            with self.lock:
+                self.det_frames = None
+        if not got:
+            return [], 'no result within %.0fs (is the SAM3 server / bridge running?)' \
+                % float(self.p('detect_timeout'))
+        return got, 'only %d/%d frames' % (len(got), need)
+
+    # ------------------------------------------------------------ 出力
+    def _save(self):
+        with self.lock:
+            self.graph.save(self.graph_path)
+        self._publish_graph()
+
+    def _publish_graph(self):
+        with self.lock:
+            d = self.graph.to_dict()
+            d['current'] = self.current
+            d['path'] = self.graph_path
+        self.graph_pub.publish(String(data=json.dumps(d, ensure_ascii=False)))
+        self.marker_pub.publish(self._markers())
+
+    def _markers(self):
+        frame = self.graph.frame
+        arr = MarkerArray()
+        clear = Marker()
+        clear.action = Marker.DELETEALL
+        arr.markers.append(clear)
+        with self.lock:
+            nodes = list(self.graph.nodes.values())
+            edges = list(self.graph.edges)
+            current = self.current
+        for n in nodes:
+            m = Marker()
+            m.header.frame_id = frame
+            m.ns, m.id, m.type, m.action = 'nodes', n.id, Marker.SPHERE, Marker.ADD
+            m.pose.position.x, m.pose.position.y, m.pose.orientation.w = n.pose.x, n.pose.y, 1.0
+            m.scale.x = m.scale.y = m.scale.z = 0.25
+            m.color.a, m.color.g = 1.0, 0.8
+            if n.id == current:
+                m.color.r = 1.0
+            arr.markers.append(m)
+            t = Marker()
+            t.header.frame_id = frame
+            t.ns, t.id, t.type, t.action = 'labels', n.id, Marker.TEXT_VIEW_FACING, Marker.ADD
+            t.pose.position.x, t.pose.position.y, t.pose.position.z = n.pose.x, n.pose.y, 0.4
+            t.pose.orientation.w = 1.0
+            t.scale.z = 0.15
+            t.color.a = t.color.r = t.color.g = t.color.b = 1.0
+            t.text = '%d: %s' % (n.id, n.place or '?')
+            arr.markers.append(t)
+            for i, lm in enumerate(n.landmarks):
+                if not lm.pos_odom:
+                    continue
+                o = Marker()
+                o.header.frame_id = frame
+                o.ns, o.id, o.type, o.action = 'landmarks', n.id * 100 + i, Marker.CUBE, Marker.ADD
+                o.pose.position.x, o.pose.position.y = lm.pos_odom[0], lm.pos_odom[1]
+                o.pose.position.z, o.pose.orientation.w = 0.1, 1.0
+                o.scale.x = o.scale.y = o.scale.z = 0.12
+                o.color.a, o.color.b, o.color.r = 0.9, 1.0, 0.3
+                arr.markers.append(o)
+                ot = Marker()
+                ot.header.frame_id = frame
+                ot.ns, ot.id = 'landmark_labels', n.id * 100 + i
+                ot.type, ot.action = Marker.TEXT_VIEW_FACING, Marker.ADD
+                ot.pose.position.x, ot.pose.position.y = lm.pos_odom[0], lm.pos_odom[1]
+                ot.pose.position.z, ot.pose.orientation.w = 0.3, 1.0
+                ot.scale.z = 0.1
+                ot.color.a, ot.color.b, ot.color.g, ot.color.r = 1.0, 1.0, 0.8, 0.6
+                ot.text = lm.name
+                arr.markers.append(ot)
+        if edges:
+            e = Marker()
+            e.header.frame_id = frame
+            e.ns, e.id, e.type, e.action = 'edges', 0, Marker.LINE_LIST, Marker.ADD
+            e.pose.orientation.w = 1.0
+            e.scale.x = 0.04
+            e.color.a, e.color.g, e.color.b = 1.0, 0.6, 1.0
+            pos = {n.id: n.pose for n in nodes}
+            for ed in edges:
+                for nid in (ed.a, ed.b):
+                    e.points.append(Point(x=pos[nid].x, y=pos[nid].y, z=0.0))
+            arr.markers.append(e)
+        return arr
+
+    def _status(self, state, **kw):
+        with self.lock:
+            kw.update(state=state, auto=self.auto, nodes=len(self.graph.nodes),
+                      edges=len(self.graph.edges), current=self.current, map=self.graph_path)
+        self.status_pub.publish(String(data=json.dumps(kw, ensure_ascii=False, default=str)))
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = MapBuilder()
+    executor = MultiThreadedExecutor(num_threads=4)
+    executor.add_node(node)
+    try:
+        executor.spin()
+    except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()

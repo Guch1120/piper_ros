@@ -30,11 +30,12 @@ rosdep install -i --from-paths \
     src/vlm_agent_interfaces \
     src/vlm_agent \
     src/iphone_llm \
+    src/vlm_topo_nav \
     --rosdistro humble -y --ignore-src
 
-echo "vlm_agent をビルドします (依存する sam3_bridge / iphone_llm / vlm_agent_interfaces も含む)..."
+echo "vlm_agent と vlm_topo_nav をビルドします (依存する sam3_bridge / iphone_llm / vlm_agent_interfaces も含む)..."
 source /opt/ros/humble/setup.bash
-colcon build --symlink-install --packages-up-to vlm_agent
+colcon build --symlink-install --packages-up-to vlm_agent vlm_topo_nav
 
 echo "確認..."
 source install/setup.bash
@@ -43,7 +44,8 @@ import PIL, requests
 from vlm_agent import core
 from vlm_agent_interfaces.action import ExecuteSkill
 from iphone_llm.bridge_node import _to_jpeg
+from vlm_topo_nav import graph, labeling
 print("[OK] Pillow", PIL.__version__, "/ requests", requests.__version__)
-print("[OK] vlm_agent, vlm_agent_interfaces, iphone_llm import")
+print("[OK] vlm_agent, vlm_agent_interfaces, iphone_llm, vlm_topo_nav import")
 PY
 echo "vlm_agent のセットアップ完了"

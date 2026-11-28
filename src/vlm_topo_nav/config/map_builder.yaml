@@ -1,0 +1,35 @@
+# 地図作り (vlm_topo_nav map_builder) の設定。説明は map_builder.py の先頭と
+# README/src__vlm_topo_nav__README.md を参照。
+vlm_topo_map_builder:
+  ros__parameters:
+    map_dir: /ros2_ws/maps/vlm_topo_nav
+    map_name: ""                 # 空なら日時。同じ名前 + resume: true で続きから
+    resume: false                # odom の原点が前回と同じとき (Kobuki を再起動していない) だけ使う
+    odom_topic: /odom
+    frame: odom
+    image_topic: /camera/camera/color/image_raw
+    image_topic_type: auto
+    auto_capture: true
+    node_spacing: 1.0            # [m] 自動で記録する間隔
+    revisit_radius: 0.6          # [m] 既存ノードにこれより近ければ新しく作らずつなぐ
+    still_linear: 0.02           # [m/s] 止まっているとみなす速さ
+    still_angular: 0.05          # [rad/s]
+    still_hold_sec: 0.5
+    llm_timeout: 120.0
+    llm_max_tokens: 200
+    llm_temperature: 0.1
+    llm_max_width: 640
+    llm_retries: 1
+    max_objects: 6
+    sam3_prompts_topic: /object_name_list
+    sam3_objects_topic: /sam3/objects
+    sam3_list_topic: /sam3/object_list
+    detect_frames: 4
+    detect_timeout: 15.0
+    detect_switch_sec: 1.0
+    detect_min_score: 0.3
+    detect_floor: true
+    floor_prompt: floor
+    # SAM3 の 3D 位置の基準 (アームの base_link) の、Kobuki (base_footprint) から見た [x, y, yaw]。
+    # base_footprint -> base_link の tf を作るまでの仮の値。実測して合わせる
+    arm_base_offset: [0.0, 0.0, 0.0]
