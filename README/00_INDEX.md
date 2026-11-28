@@ -6,7 +6,7 @@
 
 - AI エージェント向けの引き継ぎ資料は `handoff/` にあります(人が読む文書とは分けています)。
 - 例外: `src/sam3/AGENTS.md` は元の場所に残しています。Codex などのエージェントは、この名前のファイルを置かれた場所で読むためです(中のリンクはここを指すように直してあります)。
-- サブモジュール(`src/piper_sdk`、`src/realsense-ros`、`src/flexbe_*`、`ROS-TCP-Endpoint`、`sam3`)の中の Markdown は対象外です。
+- サブモジュールの中の Markdown は動かしていません。代わりにサブモジュールごとの案内 README(`submodule__*.md`、下の節)を置いています。
 
 | ファイル | 元の場所 |
 |---|---|
@@ -60,3 +60,16 @@
 | `vlm_supervisor__README.md` | `vlm_supervisor/README.md` |
 | `恨み辛み嘆き.md` | (全体のメモ・計画。もとから `README/` にあるもの) |
 | `handoff/` | AI エージェント向けの引き継ぎ資料(`handoff/README.md`) |
+
+## サブモジュールの案内
+
+サブモジュールの中の Markdown は動かさず、サブモジュールごとの案内 README(概要・使われ方・取得元・中の文書へのリンク)をここに置いています。
+
+| ファイル | サブモジュール |
+|---|---|
+| `submodule__ROS-TCP-Endpoint.md` | `ROS-TCP-Endpoint/`(ROS TCP Endpoint(Unity Technologies)) |
+| `submodule__src__flexbe_app.md` | `src/flexbe_app/`(FlexBE App(HSR-OIT のフォーク)) |
+| `submodule__src__flexbe_behavior_engine.md` | `src/flexbe_behavior_engine/`(FlexBE Behavior Engine) |
+| `submodule__src__piper_sdk.md` | `src/piper_sdk/`(Piper SDK(Guch1120 のフォーク)) |
+| `submodule__src__realsense-ros.md` | `src/realsense-ros/`(RealSense ROS ラッパー(Intel RealSense)) |
+| `submodule__sam3.md` | `sam3/`(SAM3(HSR-OIT/sam3)) |
