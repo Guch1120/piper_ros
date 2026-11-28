@@ -334,6 +334,54 @@
     scrollback_lines = 5000
     use_custom_command = True
     custom_command = bash ./docker/scripts/exec-in-docker-container.bash oit-kobuki-ws-ros2 bash /home/kobuki/kobuki_ws/bash_dir/run_ros_cmd.sh ros2 launch kobuki_navigation urg_node2_launch.py
+  [[cmd_topo_map_builder]]
+    background_color = "#0a1f30"
+    background_darkness = 0.9
+    background_type = transparent
+    cursor_color = "#aaaaaa"
+    font = Monospace 10
+    foreground_color = "#ffffff"
+    show_titlebar = False
+    scrollback_lines = 5000
+    use_custom_command = True
+    custom_command = bash ./docker/scripts/topo-pane.bash map_builder
+    use_system_font = False
+  [[cmd_topo_builder_cli]]
+    background_color = "#0a1f30"
+    background_darkness = 0.9
+    background_type = transparent
+    cursor_color = "#aaaaaa"
+    font = Monospace 10
+    foreground_color = "#ffffff"
+    show_titlebar = False
+    scrollback_lines = 5000
+    use_custom_command = True
+    custom_command = bash ./docker/scripts/topo-pane.bash builder_cli
+    use_system_font = False
+  [[cmd_topo_rosbag]]
+    background_color = "#0a1f30"
+    background_darkness = 0.9
+    background_type = transparent
+    cursor_color = "#aaaaaa"
+    font = Monospace 10
+    foreground_color = "#ffffff"
+    show_titlebar = False
+    scrollback_lines = 5000
+    use_custom_command = True
+    custom_command = bash ./docker/scripts/topo-pane.bash rosbag
+    use_system_font = False
+  [[cmd_topo_signal]]
+    background_color = "#0a1f30"
+    background_darkness = 0.9
+    background_type = transparent
+    cursor_color = "#aaaaaa"
+    font = Monospace 10
+    foreground_color = "#ffffff"
+    show_titlebar = False
+    scrollback_lines = 5000
+    use_custom_command = True
+    custom_command = bash ./docker/scripts/topo-pane.bash signal
+    use_system_font = False
 [layouts]
   [[default]]
     [[[window0]]]
@@ -540,9 +588,15 @@
       title = piper-arm-nuc
       last_active_term = 9f3ee585-3848-4fcd-b702-bf9da00c8234
       last_active_window = True
+    [[[nb0]]]
+      type = Notebook
+      parent = child0
+      order = 0
+      labels = piper-arm-nuc, vlm_topo_nav
+      active_page = 0
     [[[child1]]]
       type = VPaned
-      parent = child0
+      parent = nb0
       order = 0
       position = 508
       ratio = 0.5024727992087042
@@ -726,4 +780,43 @@
       order = 1
       profile = cmd_vlm_operator
       uuid = 9f3ee585-3848-4fcd-b702-bf9da00c8234
+    [[[topo_v]]]
+      type = VPaned
+      parent = nb0
+      order = 1
+      ratio = 0.5
+    [[[topo_h1]]]
+      type = HPaned
+      parent = topo_v
+      order = 0
+      ratio = 0.5
+    [[[topo_t1]]]
+      type = Terminal
+      parent = topo_h1
+      order = 0
+      profile = cmd_topo_map_builder
+      uuid = 1cdddf74-6b95-45d2-b8b1-0c8e0e575179
+    [[[topo_t2]]]
+      type = Terminal
+      parent = topo_h1
+      order = 1
+      profile = cmd_topo_builder_cli
+      uuid = 2234f92e-090f-4096-8b15-3628f5470a12
+    [[[topo_h2]]]
+      type = HPaned
+      parent = topo_v
+      order = 1
+      ratio = 0.5
+    [[[topo_t3]]]
+      type = Terminal
+      parent = topo_h2
+      order = 0
+      profile = cmd_topo_rosbag
+      uuid = 2c8ec4aa-d214-41f9-97b1-fddb3eaaf6c8
+    [[[topo_t4]]]
+      type = Terminal
+      parent = topo_h2
+      order = 1
+      profile = cmd_topo_signal
+      uuid = d3195791-84db-4ddd-86e4-ddf8e8f22de3
 [plugins]

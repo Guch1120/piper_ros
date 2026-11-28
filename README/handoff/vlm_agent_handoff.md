@@ -112,6 +112,8 @@ bash RUN-DOCKER-CONTAINER-NUC.bash     # ホストで。Terminator のレイア�
 
 ### piper-arm-nuc のペイン(Enter で実行、`q` + Enter でシェルへ)
 
+2 つ目のタブ `vlm_topo_nav` には、地図作りの検証用のシェルが 4 つあります。詳しくは `README/src__vlm_topo_nav__README.md` の「起動」を見てください。
+
 | | 列 1 | 列 2 | 列 3 | 列 4 |
 |---|---|---|---|---|
 | 1 段目 | RealSense(深度を位置合わせ) | CAN 有効化 | piper シェル | SAM3 CPU ブリッジ |

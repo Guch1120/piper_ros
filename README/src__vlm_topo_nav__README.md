@@ -28,6 +28,48 @@ keyop で Kobuki を走らせながら記録します。
 
 ## 起動
 
+### NUC の Terminator(`RUN-DOCKER-CONTAINER-NUC.bash`)
+
+ウィンドウ上部のタブ **`vlm_topo_nav`** に、ただのシェルが 4 つあります。各ペインの冒頭に使い方を表示しています。Enter を押して起動を待つ形式ではなく、コマンドは自分で打ちます。タブは Ctrl+PageDown / Ctrl+PageUp で切り替えられます。
+
+| 位置 | 場所 | 打つコマンド |
+|---|---|---|
+| 左上 | piper コンテナ | `ros2 launch vlm_topo_nav map_builder.launch.py map_name:=<名前>` |
+| 右上 | piper コンテナ | `ros2 run vlm_topo_nav builder_cli` |
+| 左下 | ホスト | `bash docker/scripts/record-topo-bag.bash <名前> --note "状況のメモ"` |
+| 右下 | ホスト | `bash docker/scripts/kobuki-signal.bash` |
+
+Kobuki コア・keyop・URG・RealSense・SAM3・iPhone 転送は、1 つ目のタブのペインで起動します。
+
+### 止めるタイミングの知らせ方(NUC にスピーカが無いため)
+
+| 状態 | builder_cli | Kobuki 本体(`kobuki-signal.bash`) |
+|---|---|---|
+| 止めてほしい(`waiting_stop`) | 赤い帯「停止してください」 | LED1 が赤く点滅、ブザー(ERROR 音)を 1 回 |
+| 止めたまま(VLM・SAM3 の処理中) | 赤い帯 | LED1 が赤 |
+| 動かしてよい(`saved` / `revisit`) | 緑の帯「動かして大丈夫です」 | LED1 が緑、ブザー(CLEANINGEND 音) |
+| エラー | 黄色の帯の後に緑の帯 | LED1 が橙から緑、ブザー(BUTTON 音) |
+
+- ブザーは Kobuki 本体のものなので、NUC にスピーカが無くても鳴ります。鳴らしたくないときは `--no-sound` を付けます。
+- `kobuki_ros_interfaces` は Kobuki のコンテナ(`oit-kobuki-ws-ros2`)にしか無いため、LED を点けるスクリプト(`src/vlm_topo_nav/tools/kobuki_signal.py`)はそのコンテナの中で動かします。
+
+### 検証用の rosbag(`docker/scripts/record-topo-bag.bash`)
+
+自己位置推定を、あとで再生して試すために取ります。保存先は `bags/topo/<日時>_<名前>/` で、git の対象外です。中身は次のとおりです。
+
+- `main/`: piper のコンテナで記録します。odom、Kobuki の IMU(`/sensors/imu_data`)、車輪の joint_states、速度指令、`/diagnostics`(モータ電流など)、URG(`/scan`)、カラー画像(JPEG)、tf、アームの joint_states、地図作りの状態、VLM の要求と応答、SAM3 の結果。
+- `kobuki/`: Kobuki のコンテナで記録します。`/sensors/core`(エンコーダの生値・モータ電流)、バンパ・車輪の浮き・段差などのイベント、LED とブザーの指令です。piper のコンテナには Kobuki のメッセージ型が無いため、別に取っています。
+- `meta.txt`: 日時、git のコミット、`--note` のメモ、記録したトピック、終了時の `ros2 bag info`。
+
+補足です。
+
+- 終了すると、ファイルの所有者を自分に直します(コンテナは root で書くため)。
+- 大きさの目安は 1 分あたり 200〜300 MB です(ほとんどがカラー画像)。`--depth` を付けると深度も取ります。
+- `kobuki_node` は `use_imu_heading: false` なので、odom の向きは車輪だけから計算されます。ジャイロ(`/sensors/imu_data`)と比べれば、横滑りや回転不足が分かります。
+- 取りたい状況の例: 同じ廊下の往復、人が通り過ぎる・ロボットの前で立ち止まる、目印の物を動かす、床の材質が変わる所、急な旋回。
+
+### 手で起動する場合
+
 前提として、次のものが動いている必要があります(NUC の piper-arm-nuc レイアウトのペインで起動できます)。
 
 - Kobuki コア(`/odom`)と keyop
@@ -98,6 +140,7 @@ ros2 run vlm_topo_nav builder_cli
 ## 確認済み(2026-11-29、NUC、隔離ドメイン 77)
 
 - 単体テスト 8 本: `cd src/vlm_topo_nav && python3 -m pytest test -q`
+- rosbag スクリプトと Kobuki の信号(隔離ドメイン 77): 記録の開始と停止、`main/` と `kobuki/` への分け方、所有者の修正、一時フォルダの片付けを確認しました。`waiting_stop` で LED1 の赤と消灯が交互に出て、ERROR 音が 1 回鳴ることも確認しました(指令を `kobuki/` に記録して確認。Kobuki の実機は未接続)。
 - **偽の odom・VLM・SAM3 での通しテスト。** 台本は「停止 → 1.2 m 前進 → 停止 → 1.1 m 後退 → 手動記録」です。
   - 自動で node 0(開始地点)と node 1(1.2 m 先)を作りました。
   - 戻ってきたときは、node 0 への再訪としてつなぎました(エッジ 0–1 の `count` が 2)。
@@ -113,4 +156,3 @@ ros2 run vlm_topo_nav builder_cli
 - 走行用のアーム姿勢を固定する(ready 姿勢を基準にする)。
 - odom のずれの補正。
 - vlm_agent から「〇〇へ行く」として呼べるようにする。
-- Terminator のレイアウトに、map_builder と builder_cli のペインを追加する。

@@ -15,11 +15,28 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Bool, String
 
-MESSAGES = {
-    'waiting_stop': '>>> 停止待ち: ロボットを止めてください (止まると撮影します)',
-    'labeling': '... VLM がラベルを付けています (止まったままで)',
-    'detecting': '... SAM3 で位置を測っています (止まったままで)',
+RED, GREEN, YELLOW, RESET = '\033[1;97;41m', '\033[1;30;42m', '\033[1;30;43m', '\033[0m'
+# 止めておく必要がある状態 (この間は赤い帯を出し、Kobuki の LED も赤にする: kobuki_signal.py)
+STOP_STATES = {
+    'waiting_stop': '停止してください (止まると撮影します)',
+    'labeling': '止まったままで: VLM がラベルを付けています',
+    'detecting': '止まったままで: SAM3 で位置を測っています',
 }
+
+
+def banner(color, text):
+    """端末幅いっぱいの色付きの帯 (3 行)。スピーカが無くても目で分かるように。"""
+    try:
+        import shutil
+        width = max(40, shutil.get_terminal_size().columns)
+    except Exception:  # noqa: BLE001
+        width = 80
+    # 全角文字は 2 桁分。帯の幅を揃えるため、表示幅で埋める
+    disp = sum(2 if ord(c) > 0x2E7F else 1 for c in text)
+    pad = max(0, width - disp - 4)
+    line = '  ' + text + ' ' * (pad + 2)
+    blank = ' ' * width
+    return '%s%s\n%s\n%s%s' % (color, blank, line, blank, RESET)
 
 
 class BuilderCli(Node):
@@ -39,22 +56,23 @@ class BuilderCli(Node):
             return
         self.auto = st.get('auto')
         state = st.get('state')
-        if state in MESSAGES:
-            line = MESSAGES[state]
+        if state in STOP_STATES:
+            text = STOP_STATES[state]
             if state == 'detecting':
-                line += ' %s' % ', '.join(st.get('prompts', []))
-            print('\a' + line if state == 'waiting_stop' else line, flush=True)
+                text += ' (%s)' % ', '.join(st.get('prompts', []))
+            print(banner(RED, '■ ' + text), flush=True)
         elif state == 'saved':
             print('[node %s] %s  目印: %s  見つからず: %s  床: %s  (つながり: %s -> %s, 計 %s ノード)'
                   % (st.get('node'), st.get('place') or '?',
                      ', '.join(st.get('landmarks') or []) or '-',
                      ', '.join(st.get('not_found') or []) or '-', st.get('floor_ratio'),
                      st.get('connected_to'), st.get('node'), st.get('nodes')), flush=True)
-            print('>>> 動かして大丈夫です', flush=True)
+            print(banner(GREEN, '▶ 動かして大丈夫です'), flush=True)
         elif state == 'revisit':
             print('[revisit] node %s に戻ってきました (つないで記録)' % st.get('node'), flush=True)
         elif state == 'error':
-            print('[error] %s' % st.get('reason'), flush=True)
+            print(banner(YELLOW, '! エラー: %s' % st.get('reason')), flush=True)
+            print(banner(GREEN, '▶ 動かして大丈夫です (この地点は記録されていません)'), flush=True)
         elif state == 'ready':
             print('[ready] 地図: %s  ノード %s  自動記録: %s'
                   % (st.get('map'), st.get('nodes'), 'ON' if st.get('auto') else 'OFF'),
