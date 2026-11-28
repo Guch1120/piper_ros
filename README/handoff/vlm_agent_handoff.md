@@ -1,5 +1,7 @@
 # 引き継ぎ: VLM エージェント(vlm_agent)と NUC 用 CPU コンテナ
 
+> 続き(NUC での確認と vlm_topo_nav、2026-11-29): `nuc_vlm_topo_nav_handoff.md` を先に読んでください。
+
 最終更新: 2026-11-28。ブランチは `fix-humble-dev` です。
 
 ## 1. 何を作ったか
