@@ -279,6 +279,28 @@
     use_custom_command = True
     custom_command = bash ./docker/scripts/exec-in-docker-container.bash piper-humble-dev bash /ros2_ws/run_ros_cmd.sh ros2 run vlm_agent operator_cli
     use_system_font = False
+  [[cmd_sam3_cpu_server]]
+    background_color = "#300a24"
+    background_darkness = 0.9
+    background_type = transparent
+    cursor_color = "#aaaaaa"
+    font = Monospace 10
+    foreground_color = "#ffffff"
+    show_titlebar = False
+    scrollback_lines = 5000
+    use_custom_command = True
+    custom_command = '''bash -lc 'bash ./docker/scripts/sam3-cpu-server.bash; read -p "Press Enter to close..."''''
+  [[cmd_sam3_cpu_bridge]]
+    background_color = "#300a24"
+    background_darkness = 0.9
+    background_type = transparent
+    cursor_color = "#aaaaaa"
+    font = Monospace 10
+    foreground_color = "#ffffff"
+    show_titlebar = False
+    scrollback_lines = 5000
+    use_custom_command = True
+    custom_command = bash ./docker/scripts/exec-in-docker-container.bash piper-humble-dev bash /ros2_ws/run_ros_cmd.sh python3 -u /ros2_ws/sam3/grpc_sam3/ros2/sam3_bridge_node.py --ros-args -p grpc_host:=localhost -p world_frame:=base_link -p use_3d:=true
 [layouts]
   [[default]]
     [[[window0]]]
@@ -473,4 +495,190 @@
       order = 1
       profile = cmd_vlm_operator
       uuid = dcf16285-4b56-4d70-bf2f-9caa40dc1da1
+  [[piper-arm-nuc]]
+    [[[child0]]]
+      type = Window
+      parent = ""
+      order = 0
+      position = 0:27
+      maximised = True
+      fullscreen = False
+      size = 1920, 1016
+      title = piper-arm-nuc
+      last_active_term = 9f3ee585-3848-4fcd-b702-bf9da00c8234
+      last_active_window = True
+    [[[child1]]]
+      type = VPaned
+      parent = child0
+      order = 0
+      position = 508
+      ratio = 0.5024727992087042
+    [[[child2]]]
+      type = HPaned
+      parent = child1
+      order = 0
+      position = 960
+      ratio = 0.5013054830287206
+    [[[child3]]]
+      type = VPaned
+      parent = child2
+      order = 0
+      position = 248
+      ratio = 0.49304174950298213
+    [[[child4]]]
+      type = HPaned
+      parent = child3
+      order = 0
+      position = 478
+      ratio = 0.5005235602094241
+    [[[terminal5]]]
+      type = Terminal
+      parent = child4
+      order = 0
+      profile = cmd_realsense
+      uuid = 4b88e505-8004-4db3-b107-872206cf8020
+    [[[terminal6]]]
+      type = Terminal
+      parent = child4
+      order = 1
+      profile = cmd_activate_can
+      uuid = be7e77e9-a630-4ca8-8c3e-c2c5ad3879ee
+    [[[child7]]]
+      type = HPaned
+      parent = child3
+      order = 1
+      position = 478
+      ratio = 0.5005235602094241
+    [[[terminal8]]]
+      type = Terminal
+      parent = child7
+      order = 0
+      profile = cmd_arm_powerdown
+      uuid = 0d7daa3a-1299-4dc0-951c-fee8a16ef458
+    [[[terminal9]]]
+      type = Terminal
+      parent = child7
+      order = 1
+      profile = cmd_flexbe
+      uuid = b3661c9e-1be9-4a83-aa4b-e2059222cab3
+    [[[child10]]]
+      type = VPaned
+      parent = child2
+      order = 1
+      position = 255
+      ratio = 0.5069582504970179
+    [[[child11]]]
+      type = HPaned
+      parent = child10
+      order = 0
+      position = 477
+      ratio = 0.5021052631578947
+    [[[terminal12]]]
+      type = Terminal
+      parent = child11
+      order = 0
+      profile = cmd_shell_piper
+      uuid = 674e08d2-9ba0-4e84-9aa1-dc909a0f7360
+    [[[terminal13]]]
+      type = Terminal
+      parent = child11
+      order = 1
+      profile = cmd_sam3_cpu_bridge
+      uuid = ab48498e-f257-4863-b2e8-d839e72517e9
+    [[[child14]]]
+      type = HPaned
+      parent = child10
+      order = 1
+      position = 481
+      ratio = 0.5063157894736842
+    [[[terminal15]]]
+      type = Terminal
+      parent = child14
+      order = 0
+      profile = cmd_shell_kobuki
+      uuid = 05d69b32-09b2-42ab-9e60-fe24349aafb7
+    [[[terminal16]]]
+      type = Terminal
+      parent = child14
+      order = 1
+      profile = cmd_sam3_cpu_server
+      uuid = cb4082e0-05b9-4489-ba54-87f9233ebe7a
+    [[[child17]]]
+      type = VPaned
+      parent = child1
+      order = 1
+      position = 249
+      ratio = 0.5
+    [[[child18]]]
+      type = HPaned
+      parent = child17
+      order = 0
+      position = 958
+      ratio = 0.5002610966057441
+    [[[child19]]]
+      type = HPaned
+      parent = child18
+      order = 0
+      position = 478
+      ratio = 0.5015739769150053
+    [[[terminal20]]]
+      type = Terminal
+      parent = child19
+      order = 0
+      profile = cmd_real_moveit
+      uuid = c85cfd29-ad3f-4c64-854c-8e0777aa2358
+    [[[terminal21]]]
+      type = Terminal
+      parent = child19
+      order = 1
+      profile = cmd_shell_piper
+      uuid = 915b6391-d051-4ace-936a-6dd17cd85fe2
+    [[[child22]]]
+      type = HPaned
+      parent = child18
+      order = 1
+      position = 477
+      ratio = 0.5010504201680672
+    [[[terminal23]]]
+      type = Terminal
+      parent = child22
+      order = 0
+      profile = cmd_shell_kobuki
+      uuid = d4e99ae4-1e34-4729-93d6-dad1dfa47937
+    [[[terminal24]]]
+      type = Terminal
+      parent = child22
+      order = 1
+      profile = cmd_vlm_agent
+      uuid = b7501f56-29fc-4fa4-a51c-56b9b083f865
+    [[[child25]]]
+      type = HPaned
+      parent = child17
+      order = 1
+      position = 960
+      ratio = 0.5013054830287206
+    [[[terminal26]]]
+      type = Terminal
+      parent = child25
+      order = 0
+      profile = cmd_piper_start_action
+      uuid = d9cb9d5a-d5c8-4cea-8c16-70531c094198
+    [[[child27]]]
+      type = HPaned
+      parent = child25
+      order = 1
+      position = 475
+      ratio = 0.5
+    [[[terminal28]]]
+      type = Terminal
+      parent = child27
+      order = 0
+      profile = cmd_iphone_forward
+      uuid = 24f5e8b2-14e7-4073-a752-d10c422d0328
+    [[[terminal29]]]
+      type = Terminal
+      parent = child27
+      order = 1
+      profile = cmd_vlm_operator
+      uuid = 9f3ee585-3848-4fcd-b702-bf9da00c8234
 [plugins]

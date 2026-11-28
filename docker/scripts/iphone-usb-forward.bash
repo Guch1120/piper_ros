@@ -10,7 +10,8 @@ set -u
 
 LOCAL_PORT="${1:-8080}"
 DEVICE_PORT="${2:-8080}"
-export PATH="$HOME/.local/bin:$PATH"
+# pymobiledevice3 は pipx / venv (~/.local/share/pymobiledevice3-venv) に入れている場合もある
+export PATH="$HOME/.local/bin:$HOME/.local/share/pymobiledevice3-venv/bin:$PATH"
 
 device_visible() {
     if command -v idevice_id >/dev/null 2>&1; then
@@ -33,7 +34,18 @@ fi
 
 trap 'echo; echo "[INFO] 転送を終了します"; exit 0' INT TERM
 
+port_in_use() {
+    ss -ltn 2>/dev/null | awk '{print $4}' | grep -qE "(127\.0\.0\.1|\*|0\.0\.0\.0|\[::1?\]):${LOCAL_PORT}$"
+}
+
 while true; do
+    if port_in_use; then
+        echo "[INFO] 127.0.0.1:${LOCAL_PORT} は既に転送中 (別の端末等で起動済み) なので、それを使います。"
+        echo "       この端末では何もしません。10 秒ごとに確認し、止まったらここで張り直します..."
+        while port_in_use; do sleep 10; done
+        echo "[WARN] 既存の転送が止まりました"
+        continue
+    fi
     if ! device_visible; then
         echo "[WAIT] iPhone が見えません (USB 接続・信頼・ロック解除を確認)。5 秒後に再確認..."
         sleep 5

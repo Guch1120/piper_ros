@@ -91,6 +91,64 @@ bash setup_all.bash      # vlm_agent だけなら: bash setup/vlm_agent.bash
   - turn_base 30° に対して 29.5°、drive_base −0.1 m に対して 0.098 m で、終了時の速度は 0 でした。
 - NUC 版の起動: この PC で CPU 版イメージをビルドしました(torch 2.9.0+cpu)。Terminator が全ペインとも CPU コンテナで立ち上がり、タスク投入からエピソード終了まで通りました(カメラが無いので「画像を受信できません」で終了)。
 
+## 3.5 NUC 実機での確認(2026-11-28、Piper なし・RealSense と iPhone を USB 接続)
+
+### 起動のしかた(ユーザ向け)
+
+```bash
+bash RUN-DOCKER-CONTAINER-NUC.bash     # ホストで。Terminator のレイアウト piper-arm-nuc が開く
+```
+
+- 使うのは CPU 版の `piper-humble-dev-cpu` コンテナだけです。`cotyaka-*`(robot-core)のコンテナは使わず、触りもしません。cotyaka 側は `unless-stopped` で自動起動し、同じ `ROS_DOMAIN_ID=12` で動いています。
+- 普通の `RUN-DOCKER-CONTAINER.bash` も、GPU が無ければ自動で CPU 版になります。ただしレイアウトは GPU 機用の `piper-arm` です。NUC では NUC 版を使ってください。
+- `RUN-NUC-DOCKER-CONTAINER.bash`(`feat/cotyaka-robot-bringup` ブランチ、robot-core 方式。rosbag 用)は別物です。このブランチにはありません。
+
+### piper-arm-nuc のペイン(Enter で実行、`q` + Enter でシェルへ)
+
+| | 列 1 | 列 2 | 列 3 | 列 4 |
+|---|---|---|---|---|
+| 1 段目 | RealSense(深度を位置合わせ) | CAN 有効化 | piper シェル | SAM3 CPU ブリッジ |
+| 2 段目 | アーム脱力 | FlexBE | Kobuki シェル | SAM3+YOLOE CPU サーバ(ホスト) |
+| 3 段目 | MoveIt(実機) | piper シェル | Kobuki シェル | vlm_agent(confirm) |
+| 4 段目 | Piper アクションサーバ(横長) | | iPhone USB 転送(ホスト) | vlm operator |
+
+- 起動の順番: CAN 有効化 → RealSense → MoveIt → Piper アクションサーバ → SAM3 サーバ(「gRPCサーバー起動」と出るまで十数秒かかる)→ SAM3 ブリッジ → vlm_agent → operator。
+- SAM3 サーバ: `docker/scripts/sam3-cpu-server.bash` → `sam3/docker/cpu/run_server.bash` を使います。イメージは `sam3-cpu-server:local`、モデルは `~/.cache/huggingface` です。Terminator を閉じるとサーバも止まります。
+- SAM3 ブリッジ: `sam3/grpc_sam3/ros2/sam3_bridge_node.py` を python3 で直接実行します。出力は `/sam3/object_list` と `/sam3/objects`(3D 付きの JSON)で、`detect` はこれを使います。
+- iPhone 転送: 127.0.0.1:8080 が既に転送中ならそれを使います。転送中でなければ、自分で `pymobiledevice3 usbmux forward` を張ります。pymobiledevice3 は `~/.local/share/pymobiledevice3-venv` にあります。
+- Kobuki シェル: NUC に既にある `oit-kobuki-ws-ros2` コンテナに `docker start` + `exec` で入ります。このコンテナは `~/guch1/kobuki_ws` の compose で作られていて、マウント先も `kobuki_ws` です。piper 側の compose で `up` すると名前が衝突するため、このやり方にしています。
+- dry_run にしたいときは、vlm_agent のペインで `q` を押してから `ros2 launch vlm_agent vlm_agent.launch.py mode:=dry_run with_bridge:=true` を実行します。
+
+### NUC で初めて使うとき(この NUC では済み)
+
+1. `git submodule update --init src/piper_sdk src/flexbe_app src/flexbe_behavior_engine src/realsense-ros ROS-TCP-Endpoint`
+   - `sam3` は、NUC では HSR/sam3 の `feature/try_cpu` を独自に clone しています。そのため対象から外します。
+   - `sam3/sam3_try_cpu/COLCON_IGNORE` を置きます(ベンチマーク用の CMake を colcon が拾わないようにするため)。
+2. `docker compose -f docker/docker-compose.yml -f docker/docker-compose.cpu.yml build piper-humble-dev`
+3. piper シェルで `bash setup_all.bash` を実行します。対話シェルで実行してください。`docker exec bash -c` のような非対話シェルで実行するときは、先に `source /opt/ros/humble/setup.bash` が必要です。
+4. SAM3 サーバのイメージが無ければ、`bash sam3/docker/cpu/run_server.bash build` を実行します。
+
+### 直したこと
+
+- `setup/piper.bash`: rosdep に `--skip-keys mobile_manipulator_description` を追加しました(`kobuki_unity` が依存しているが、rosdep の対象外のため)。
+- `piper_websim/package.xml`: rosdep に存在しない `<buildtool_depend>ament_python</buildtool_depend>` を削除しました。
+- `setup/vlm_agent.bash`: pip で `grpcio>=1.60` を入れるようにしました。apt 版の 1.30 だと、SAM3 ブリッジの `insecure_channel()` で固まるためです。
+- `RUN-DOCKER-CONTAINER.bash`:
+  - `terminator -u` にしました。DBus 経由で既存の Terminator に渡されると、レイアウトが開かずにすぐ終了するためです。
+  - `TERMINATOR_LAYOUT` で起動するレイアウトを変えられるようにしました。
+  - 終了時に `sam3-cpu-server` も止めるようにしました。
+- `exec-in-docker-container.bash`: 別の compose で作られた既存のコンテナにも入れるようにしました。
+- `iphone-usb-forward.bash`: venv にある pymobiledevice3 も探すようにし、既に転送中ならそれを使うようにしました。
+
+### 結果(隔離ドメイン 77 で確認)
+
+- RealSense: カラー画像が約 24 Hz、位置合わせした深度が約 13 Hz で出ました。`base_link → camera_color_optical_frame` の tf も出ています(robot_state_publisher と、関節をすべて 0 にした joint_state_publisher を使用)。
+- vlm_agent の dry_run:
+  - iPhone(`lfm3-vl-2b-qad-q4_0`)が RealSense の画像を見て、1 手 4〜6 秒で判断しました。20 手で `max_steps` に達して正常に終了しました。
+  - このときカメラは天井を向いていて、VLM は「天井が見えている」と正しく認識していました。ただし選んだ動作は `turn_base` で、`move_hand` の pitch ではありませんでした。
+- SAM3+YOLOE(CPU): `/sam3/object_list` が約 2 Hz で出ました。skill_server の `detect` も 3D 位置付きで成功しました。
+- 負荷: setup_all を並列ビルドしても、メモリの使用は最大 10 GiB 程度でした。nav2(`kobuki_ws`)をビルドするときは `--executor sequential` を使います。
+
 ## 4. 実機で未確認・要調整(`src/vlm_agent/config/vlm_agent.yaml`)
 
 - [ ] `move_hand`: Piper 実機での Cartesian 経路と、`hand_speed_scale` の速さ

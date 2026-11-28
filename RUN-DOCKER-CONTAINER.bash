@@ -29,7 +29,7 @@ source "$PROJECT_DIR/docker/scripts/compose-files.bash"
 DOCKER_CONTAINER_NAME="$PIPER_DEV_CONTAINER"   # GPU: piper-humble-dev / CPU: piper-humble-dev-cpu
 DOCKER_SERVICE_NAME="piper-humble-dev"
 TERMINATOR_CONFIG="$PROJECT_DIR/.config/terminator/config"
-TERMINATOR_LAYOUT="piper-arm"
+TERMINATOR_LAYOUT="${TERMINATOR_LAYOUT:-piper-arm}"   # NUC 用ラッパーは piper-arm-nuc を指定
 
 export PIPER_PROJECT_DIR="$PROJECT_DIR"
 
@@ -58,6 +58,12 @@ cleanup() {
 
     echo
     echo "[INFO] cleanup: Terminator 終了後の処理を開始します"
+
+    # SAM3 CPU サーバ (NUC, cmd_sam3_cpu_server ペイン) は docker run の別コンテナなので、ここで止める
+    if docker ps --format '{{.Names}}' | grep -qx sam3-cpu-server; then
+        echo "[INFO] sam3-cpu-server を停止します"
+        docker stop sam3-cpu-server >/dev/null 2>&1 || true
+    fi
     echo "[INFO] コンテナは停止しません: $DOCKER_CONTAINER_NAME"
 
     if ! docker ps --format '{{.Names}}' | grep -qx "$DOCKER_CONTAINER_NAME"; then
@@ -155,6 +161,8 @@ fi
 echo "[INFO] ホスト側で Terminator を起動します..."
 echo "[INFO] layout: $TERMINATOR_LAYOUT"
 
-terminator -m -g "$TERMINATOR_CONFIG" -l "$TERMINATOR_LAYOUT"
+# -u: DBus を使わない。既に Terminator が開いている (この RUN スクリプトを Terminator の中から実行した等) と、
+#     DBus 経由で既存インスタンスに渡されてすぐ終了し、-g の設定 (レイアウト) が読まれないため。
+terminator -u -m -g "$TERMINATOR_CONFIG" -l "$TERMINATOR_LAYOUT"
 
 echo "[INFO] Terminator が終了しました"

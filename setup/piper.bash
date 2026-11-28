@@ -89,7 +89,10 @@ rosdep install -i --from-paths \
     src/sam3_bridge \
     src/sam3_interfaces \
     ROS-TCP-Endpoint \
-    --rosdistro humble -y --ignore-src
+    --rosdistro humble -y --ignore-src \
+    --skip-keys "mobile_manipulator_description"
+# mobile_manipulator_description は kobuki_unity の exec_depend だが、上の理由で --from-paths
+# に入れていないため rosdep キーが解決できない。ソースはワークスペース内にあるので skip する。
 
 echo "colcon build を実行します..."
 colcon build --symlink-install
