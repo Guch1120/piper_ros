@@ -18,6 +18,7 @@ class Limits:
     hand_rotation_deg: float = 15.0
     base_forward_m: float = 0.30
     base_turn_deg: float = 45.0
+    approach_distance_m: float = 0.15   # approach で物体の手前に残す距離の上限
 
 
 @dataclass
@@ -50,9 +51,19 @@ def skill_catalog(limits: Limits) -> str:
         f'(robot base frame: x=forward, y=left, z=up; each |value| <= {t}), '
         f'droll, dpitch, dyaw in degrees (about the gripper\'s own axes; each |value| <= {r}). '
         f'Omitted args are 0.',
-        '- gripper: open or close the gripper. args: {"command": "open"} or {"command": "close"}',
+        '- gripper: open or close the gripper. args: {"command": "open"} or {"command": "close"}. '
+        'Returns the gap between the fingers; after "close" it tells whether something is held.',
+        '- home: move the arm back to its home pose. args: {}. Use it when the arm is in an odd '
+        'pose or before driving the base.',
         '- detect: find objects with the segmentation model. args: {"prompt": "<object name in English>"}. '
-        'Returns how many were found and where they are in the image (x,y in 0..1 from the top-left).',
+        'Returns the objects numbered #1, #2, ... with their place in the image (x,y in 0..1 from '
+        'the top-left) and, when depth is available, their 3D position in the robot base frame '
+        '(x=forward, y=left, z=up, meters).',
+        f'- approach: move the gripper straight toward object #N of the latest detect, along the '
+        f'direction the gripper is pointing now, stopping "distance" meters before the fingertips '
+        f'reach it. args: {{"object": <N, default 1>, "distance": <0..{limits.approach_distance_m}, '
+        f'default 0.05>}}. Point the gripper first (move_hand rotation), open it, then approach. '
+        f'Run detect again after the base moved.',
         f'- turn_base: rotate the mobile base in place. args: {{"degrees": <left is +, right is -, '
         f'|degrees| <= {y}>}}. The base cannot move sideways: to reach something on the left or '
         f'right, turn first, look again, then drive.',
@@ -193,6 +204,26 @@ def parse_decision(text: str, limits: Limits) -> Decision:
             raise DecisionError('detect needs a non-empty "prompt"')
         return Decision(skill, {'prompt': prompt}, thought, warnings)
 
+    if skill == 'home':
+        _warn_unknown(args, (), warnings)
+        return Decision(skill, {}, thought, warnings)
+
+    if skill == 'approach':
+        _warn_unknown(args, ('object', 'distance'), warnings)
+        n = args.get('object', 1)
+        try:
+            n_int = int(str(n).lstrip('#'))
+        except (TypeError, ValueError):
+            raise DecisionError(f'approach "object" must be an object number like 1, got {n!r}')
+        if n_int < 1:
+            raise DecisionError('approach "object" starts at 1')
+        dist = _num(args, 'distance', warnings) if 'distance' in args else 0.05
+        if dist < 0.0:
+            warnings.append(f'distance={dist:g} is negative, using 0')
+            dist = 0.0
+        dist = _clamp('distance', dist, limits.approach_distance_m, warnings)
+        return Decision(skill, {'object': n_int, 'distance': dist}, thought, warnings)
+
     if skill == 'turn_base':
         _warn_unknown(args, ('degrees',), warnings)
         deg = _clamp('degrees', _num(args, 'degrees', warnings), limits.base_turn_deg, warnings)
@@ -212,7 +243,7 @@ def parse_decision(text: str, limits: Limits) -> Decision:
                         thought, warnings)
 
     raise DecisionError(f'unknown skill "{skill}"; use one of move_hand, gripper, detect, '
-                        f'turn_base, drive_base, done, fail')
+                        f'home, approach, turn_base, drive_base, done, fail')
 
 
 def _warn_unknown(args: dict, allowed: Tuple[str, ...], warnings: List[str]) -> None:
@@ -226,21 +257,32 @@ def summarize_detections(prompt: str, width: int, height: int, objects: List[dic
                          max_items: int = 5) -> Tuple[str, dict]:
     """Sam3ObjectArray 相当の dict 群を VLM 向けの短文と JSON にまとめる。
 
-    objects: {'score','centroid_x','centroid_y','bbox_w','bbox_h'} (pixel)
+    objects: {'score','centroid_x','centroid_y','bbox_w','bbox_h'} (pixel)。
+    任意で 'xyz' (base_link [m]) を持つ。番号 #1.. はスコア順で、approach の object 番号になる。
     """
     w, h = max(int(width), 1), max(int(height), 1)
     items = []
     for o in sorted(objects, key=lambda o: -float(o.get('score', 0.0)))[:max_items]:
-        items.append({
+        item = {
+            'id': len(items) + 1,
             'score': round(float(o.get('score', 0.0)), 2),
             'x': round(float(o.get('centroid_x', 0.0)) / w, 2),
             'y': round(float(o.get('centroid_y', 0.0)) / h, 2),
             'w': round(float(o.get('bbox_w', 0.0)) / w, 2),
             'h': round(float(o.get('bbox_h', 0.0)) / h, 2),
-        })
+        }
+        if o.get('xyz') is not None:
+            item['xyz'] = [round(float(c), 3) for c in o['xyz']]
+        items.append(item)
     if not items:
         return f'no "{prompt}" found', {'prompt': prompt, 'count': 0, 'objects': []}
-    parts = [f"(x={i['x']},y={i['y']},size={i['w']}x{i['h']},score={i['score']})" for i in items]
+    parts = []
+    for i in items:
+        s3 = ''
+        if 'xyz' in i:
+            s3 = ',3D=(%.2f,%.2f,%.2f)m' % tuple(i['xyz'])
+        parts.append(f"#{i['id']}(x={i['x']},y={i['y']},size={i['w']}x{i['h']}{s3},"
+                     f"score={i['score']})")
     text = f'{len(objects)} "{prompt}" found: ' + ' '.join(parts)
     return text, {'prompt': prompt, 'count': len(objects), 'objects': items}
 
@@ -285,6 +327,67 @@ def relative_hand_target(position: Tuple[float, float, float], orientation: Quat
                       math.radians(args.get('dpitch', 0.0)),
                       math.radians(args.get('dyaw', 0.0)))
     return target_p, quat_normalize(quat_multiply(orientation, d))
+
+
+def quat_rotate(q: Quat, v: Tuple[float, float, float]) -> Tuple[float, float, float]:
+    """ベクトル v を q で回す。"""
+    qc = (-q[0], -q[1], -q[2], q[3])
+    r = quat_multiply(quat_multiply(q, (v[0], v[1], v[2], 0.0)), qc)
+    return (r[0], r[1], r[2])
+
+
+def transform_point(translation, rotation: Quat, p) -> Tuple[float, float, float]:
+    """tf (親 <- 子) で子フレームの点 p を親フレームへ。"""
+    r = quat_rotate(rotation, p)
+    return (r[0] + translation[0], r[1] + translation[1], r[2] + translation[2])
+
+
+def deproject(u: float, v: float, z: float, fx: float, fy: float, cx: float, cy: float):
+    """画素 (u, v) と深度 z [m] -> カメラ光学フレーム (x 右, y 下, z 奥) の 3D 点。"""
+    return ((u - cx) * z / fx, (v - cy) * z / fy, z)
+
+
+def object_depth(depth, cx: float, cy: float, bw: float, bh: float,
+                 z_min: float = 0.1, z_max: float = 3.0, frac: float = 0.25) -> Optional[float]:
+    """深度画像 (2D 配列, m) で物体中心付近 (bbox の中央 frac 倍の窓) の深度の中央値。
+
+    物体の縁は背景の深度が混ざるので中央だけを見る。有効画素が無ければ None。
+    """
+    import numpy as np
+    h, w = depth.shape[:2]
+    hx = max(2, int(bw * frac / 2))
+    hy = max(2, int(bh * frac / 2))
+    x0, x1 = max(0, int(cx) - hx), min(w, int(cx) + hx + 1)
+    y0, y1 = max(0, int(cy) - hy), min(h, int(cy) + hy + 1)
+    if x0 >= x1 or y0 >= y1:
+        return None
+    win = np.asarray(depth[y0:y1, x0:x1], dtype=np.float64).ravel()
+    win = win[np.isfinite(win) & (win >= z_min) & (win <= z_max)]
+    if win.size < 3:
+        return None
+    return float(np.median(win))
+
+
+def approach_target(object_xyz, hand_q: Quat, distance: float, tcp_offset: float,
+                    tool_axis=(0.0, 0.0, 1.0)) -> Tuple[float, float, float]:
+    """手先 (link6) の目標位置: 指先 (link6 から tool_axis 方向に tcp_offset) が、
+    今の手先の向きのまま物体の distance 手前に来る位置。"""
+    a = quat_rotate(hand_q, tool_axis)
+    n = math.sqrt(sum(c * c for c in a)) or 1.0
+    k = (tcp_offset + distance) / n
+    return (object_xyz[0] - a[0] * k, object_xyz[1] - a[1] * k, object_xyz[2] - a[2] * k)
+
+
+def gripper_state_text(command: str, gap: Optional[float], hold_threshold: float) -> Tuple[str, Optional[bool]]:
+    """指の間隔 gap [m] から VLM 向けの文と把持判定 (close のときだけ True/False)。"""
+    if gap is None:
+        return f'gripper {command} done (finger gap unknown: no joint_states)', None
+    if command == 'open':
+        return f'gripper opened (finger gap {gap * 100:.1f} cm)', None
+    if gap > hold_threshold:
+        return (f'gripper closed on something: an object is held (finger gap {gap * 100:.1f} cm)',
+                True)
+    return (f'gripper closed completely (finger gap {gap * 100:.1f} cm): nothing is held', False)
 
 
 def yaw_from_quat(q: Quat) -> float:

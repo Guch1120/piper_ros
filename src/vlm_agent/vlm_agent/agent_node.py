@@ -69,6 +69,7 @@ class VlmAgent(Node):
             'limits.hand_rotation_deg': 15.0,
             'limits.base_forward_m': 0.30,
             'limits.base_turn_deg': 45.0,
+            'limits.approach_distance_m': 0.15,
             'log_dir': '/ros2_ws/logs/vlm_agent',
             'save_images': True,
         }
@@ -81,7 +82,8 @@ class VlmAgent(Node):
             hand_translation_m=float(self.p('limits.hand_translation_m')),
             hand_rotation_deg=float(self.p('limits.hand_rotation_deg')),
             base_forward_m=float(self.p('limits.base_forward_m')),
-            base_turn_deg=float(self.p('limits.base_turn_deg')))
+            base_turn_deg=float(self.p('limits.base_turn_deg')),
+            approach_distance_m=float(self.p('limits.approach_distance_m')))
 
         self.cb = ReentrantCallbackGroup()
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,

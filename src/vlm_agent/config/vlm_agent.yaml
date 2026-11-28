@@ -22,6 +22,7 @@ vlm_agent:
     limits.hand_rotation_deg: 15.0
     limits.base_forward_m: 0.30
     limits.base_turn_deg: 45.0
+    limits.approach_distance_m: 0.15
     log_dir: /ros2_ws/logs/vlm_agent
     save_images: true
 
@@ -31,6 +32,7 @@ vlm_skill_server:
     limits.hand_rotation_deg: 15.0
     limits.base_forward_m: 0.30
     limits.base_turn_deg: 45.0
+    limits.approach_distance_m: 0.15
     # MoveIt (piper_with_gripper_moveit)
     arm_group: arm
     ee_link: link6
@@ -39,8 +41,25 @@ vlm_skill_server:
     cartesian_min_fraction: 0.95
     gripper_group: gripper
     gripper_joint: joint7
-    gripper_open: 0.07
+    gripper_open: 0.07               # joint7 = 指の間隔 [m] (MoveIt の xacro で 0..0.099)
     gripper_close: 0.0
+    gripper_hold_gap: 0.006          # close 後の指の間隔がこれより広ければ「掴んでいる」と返す
+    gripper_gap_scale: 1.0           # 指の間隔 = joint7 * scale
+    joint_states_topic: /joint_states
+    # home スキルの関節角 [rad] (既定は SRDF の "zero")。実機で安全な待機姿勢に合わせて変える
+    home_joints: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    home_speed_scale: 0.2
+    # approach: link6 から指先まで [m] (既定は指の関節原点 0.1358。実機の指先までを測って合わせる)
+    tcp_offset: 0.1358
+    approach_max_travel: 0.60
+    approach_min_z: -1.0             # 机の高さ (base_link 基準) が分かったら、それより少し上に
+    detection_max_age: 120.0
+    # 深度 -> 3D (realsense の align_depth.enable:=true が前提。tf base_link -> カメラ光学フレームが必要)
+    use_depth: true
+    depth_topic: /camera/camera/aligned_depth_to_color/image_raw
+    camera_info_topic: /camera/camera/color/camera_info
+    depth_min: 0.10
+    depth_max: 3.0
     # SAM3 + YOLOE (sam3_bridge/object_name_bridge.py)
     object_name_topic: /object_name
     object_list_topic: /sam3/object_list

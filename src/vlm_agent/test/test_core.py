@@ -103,7 +103,12 @@ def test_summarize_detections():
         {'score': 0.9, 'centroid_x': 0, 'centroid_y': 480, 'bbox_w': 10, 'bbox_h': 10}])
     assert data['count'] == 2 and data['objects'][0]['score'] == 0.9
     assert data['objects'][1]['x'] == 0.5 and data['objects'][1]['y'] == 0.5
-    assert text.startswith('2 "cup" found')
+    assert [o['id'] for o in data['objects']] == [1, 2]
+    assert text.startswith('2 "cup" found') and '#1(' in text and '3D' not in text
+    text, data = core.summarize_detections('cup', 640, 480, [
+        {'score': 0.5, 'centroid_x': 320, 'centroid_y': 240, 'bbox_w': 64, 'bbox_h': 48,
+         'xyz': (0.4123, -0.05, 0.1)}])
+    assert data['objects'][0]['xyz'] == [0.412, -0.05, 0.1] and '3D=(0.41,-0.05,0.10)m' in text
     text, data = core.summarize_detections('cup', 640, 480, [])
     assert data['count'] == 0 and 'no "cup"' in text
 
@@ -141,3 +146,49 @@ def test_ramp_speed():
     assert core.ramp_speed(0.04, 0.1, 0.03, 0.08) == pytest.approx(0.05)
     assert core.ramp_speed(0.001, 0.1, 0.03, 0.08) == 0.03
     assert core.ramp_speed(0.0, 0.1, 0.03, 0.08) == 0.0
+
+
+def test_home_and_approach_parse():
+    assert core.parse_decision('{"skill":"home"}', L).args == {}
+    d = core.parse_decision('{"skill":"approach","args":{"object":"#2","distance":0.5}}', L)
+    assert d.args == {'object': 2, 'distance': L.approach_distance_m} and d.warnings
+    assert core.parse_decision('{"skill":"approach"}', L).args == {'object': 1, 'distance': 0.05}
+    assert core.parse_decision('{"skill":"approach","args":{"distance":-1}}', L).args['distance'] == 0.0
+    for bad in ('{"object":0}', '{"object":"cup"}'):
+        with pytest.raises(core.DecisionError):
+            core.parse_decision('{"skill":"approach","args":%s}' % bad, L)
+
+
+def test_deproject_and_transform():
+    x, y, z = core.deproject(420, 140, 2.0, 500.0, 500.0, 320.0, 240.0)
+    assert (x, y, z) == pytest.approx((0.4, -0.4, 2.0))
+    # 光学フレーム (x 右, y 下, z 奥) -> base (x 前, y 左, z 上): ROS 標準の rpy(-90°, 0, -90°)
+    p = core.transform_point((0.1, 0.0, 0.3), core.quat_from_rpy(-math.pi / 2, 0, -math.pi / 2),
+                             (0.0, 0.0, 1.0))
+    assert p == pytest.approx((1.1, 0.0, 0.3), abs=1e-9)   # カメラ正面 1 m = base の前方
+
+
+def test_object_depth_uses_center_and_ignores_invalid():
+    import numpy as np
+    d = np.full((100, 100), 2.0)          # 背景 2 m
+    d[40:60, 40:60] = 0.5                 # 物体 0.5 m
+    d[50, 50] = 0.0                       # 欠損
+    assert core.object_depth(d, 50, 50, 20, 20) == pytest.approx(0.5)
+    assert core.object_depth(np.zeros((10, 10)), 5, 5, 4, 4) is None
+
+
+def test_approach_target_along_tool_axis():
+    down = core.quat_from_rpy(math.pi, 0, 0)     # link6 の +z が真下 (base の -z)
+    t = core.approach_target((0.4, 0.0, 0.05), down, 0.05, 0.1358)
+    assert t == pytest.approx((0.4, 0.0, 0.05 + 0.05 + 0.1358))
+    fwd = core.quat_from_rpy(0, math.pi / 2, 0)  # +z が前 (base の +x)
+    t = core.approach_target((0.4, 0.0, 0.2), fwd, 0.0, 0.1)
+    assert t == pytest.approx((0.3, 0.0, 0.2))
+
+
+def test_gripper_state_text():
+    assert core.gripper_state_text('close', 0.03, 0.006)[1] is True
+    text, held = core.gripper_state_text('close', 0.001, 0.006)
+    assert held is False and 'nothing is held' in text
+    assert core.gripper_state_text('open', 0.07, 0.006)[1] is None
+    assert 'unknown' in core.gripper_state_text('close', None, 0.006)[0]

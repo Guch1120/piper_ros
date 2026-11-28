@@ -9,8 +9,10 @@ iPhone 上の VLM(`Local_LLM_by_using_MobilePhone`)に、カメラ画像を見�
    ▼  /vlm_agent/execute_skill (vlm_agent_interfaces/action/ExecuteSkill)
  下位層  skill_server
    move_hand  手先の相対移動      MoveIt compute_cartesian_path + execute_trajectory(直線補間)
-   gripper    開/閉               MoveIt move_action(gripper グループ joint7)
-   detect     物体認識            /object_name → /sam3/object_list(SAM3 + YOLOE)
+   gripper    開/閉 + 把持判定    MoveIt move_action(gripper グループ joint7)、/joint_states の開き幅
+   home       腕を待機姿勢へ      MoveIt move_action(home_joints)
+   detect     物体認識 + 3D 位置  /object_name → /sam3/object_list(SAM3 + YOLOE)、aligned depth + tf
+   approach   検出物体へ寄る      最新 detect の 3D 位置へ今の手先の向きのまま直線で(駄目なら MoveIt 計画)
    turn_base  Kobuki のその場回転 /odom を見ながら /commands/velocity
    drive_base Kobuki の直進/後退  /odom を見ながら /commands/velocity
 ```
@@ -30,10 +32,26 @@ VLM は 1 ステップに 1 つ、次の形の JSON を返します。
 | move_hand | `dx, dy, dz` [m](base_link: x 前、y 左、z 上)、`droll, dpitch, dyaw` [deg](手先自身の軸) | 0.05 m / 15° |
 | turn_base | `degrees` [deg](左が +)。その場で回転 | 45° |
 | drive_base | `meters` [m](後退は −)。直進 | 0.30 m |
+| gripper | `command: open \| close` | — |
+| home | なし | — |
+| detect | `prompt`(英語の物体名) | — |
+| approach | `object`(detect 結果の番号 #N、既定 1)、`distance` [m](指先を物体の手前に残す距離、既定 0.05) | 0.15 m(手先の移動は `approach_max_travel` 0.6 m まで) |
 
 Kobuki は差動二輪で横に動けないため、左右の物体へは `turn_base` で向きを変え、画像を見直してから `drive_base` で近づきます(1 手に 1 動作)。
-| gripper | `command: open \| close` | — |
-| detect | `prompt`(英語の物体名) | — |
+
+### 把持まわりの流れ
+
+1. `detect`: 物体ごとに番号・画像上の位置・3D 位置(base_link [m])を返します。
+   - 3D 位置は、bbox 中央付近の深度の中央値をカメラ内部パラメータで逆投影し、tf で base_link に変換したものです。
+   - 深度・camera_info・tf のどれかが無いときは 2D だけを返し、理由を結果文に付けます。
+2. `move_hand`(回転)で手先の向きを決め、`gripper open`。
+3. `approach`: 今の手先の向き(link6 の +z = 指の向き)のまま、指先が物体の `distance` 手前に来る位置まで寄ります。
+   - 直線で行けなければ MoveIt に経路計画を任せます(向きは保ったまま)。
+   - 台車を動かすと detect 結果は無効になります(base_link 基準の位置がずれるため)。もう一度 detect してください。
+4. `move_hand` で細かく合わせ、`gripper close`。
+   - 閉じた後の指の間隔が `gripper_hold_gap`(6 mm)より広ければ「掴んでいる」と返します。
+   - 物を掴んで指が目標に届かず MoveIt がエラーを返した場合も、間隔で判断して成功にします。
+5. `move_hand`(dz +)で持ち上げ、もう一度画像で確認。
 
 - 上限を超えた値はクランプし、その旨を VLM への結果文に書いて伝えます。
 - 上位層と下位層の両方で同じ値を使ってクランプします。`config/vlm_agent.yaml` の 2 か所は揃えてください。
@@ -120,6 +138,10 @@ cd src/vlm_agent && python3 -m pytest test -q
 ## 未検証(実機で要確認)
 
 - move_hand: Piper 実機での Cartesian 経路と、`hand_speed_scale`(軌道時間を 1/scale 倍に引き伸ばす)の速さ
-- gripper: 開閉値 `gripper_open` / `gripper_close`(FlexBE state と同じ 0.07 / 0.0)
+- gripper: 開閉値 `gripper_open` / `gripper_close`(FlexBE state と同じ 0.07 / 0.0)と、把持判定のしきい値 `gripper_hold_gap`
+- home: `home_joints`(既定は SRDF の "zero")が実機で安全な待機姿勢か
+- detect の 3D: tf `base_link` → `camera_color_optical_frame`(カメラの取り付け位置)を誰かが出している必要があります。
+  出ていない場合は、校正値で static_transform_publisher を起動してください
+- approach: `tcp_offset`(link6 → 指先、既定 0.1358 m)を実機の指先位置に合わせること。机の高さが分かれば `approach_min_z` も設定する
 - detect: piper 用 object_name_bridge の入力トピックと、`/sam3/object_list` の実データ
 - `robot_description`(VLM に伝えるカメラ位置などの説明): 実機の構成に合わせて書き換えると判断が安定するはず

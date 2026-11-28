@@ -4,8 +4,13 @@
 /vlm_agent/execute_skill (vlm_agent_interfaces/action/ExecuteSkill)
   move_hand  {dx,dy,dz [m, base_link], droll,dpitch,dyaw [deg, 手先軸]}
              -> MoveIt compute_cartesian_path + execute_trajectory (直線補間)
-  gripper    {command: open|close}  -> MoveGroup (gripper グループの joint7)
-  detect     {prompt}  -> /object_name に送り /sam3/object_list (SAM3+YOLOE) を待つ
+  gripper    {command: open|close}  -> MoveGroup (gripper グループの joint7)。
+             /joint_states の joint7 から指の間隔を返し、close では把持の有無を判定する
+  home       {}  -> MoveGroup で腕を home_joints の関節角へ
+  detect     {prompt}  -> /object_name に送り /sam3/object_list (SAM3+YOLOE) を待つ。
+             深度 (aligned_depth_to_color) があれば各物体の 3D 位置 (base_link) も返す
+  approach   {object, distance}  -> 最新 detect の物体 #object へ、今の手先の向きのまま
+             指先が distance 手前に来る位置まで直線で寄る (失敗時は MoveGroup で計画)
   turn_base  {degrees}  -> その場回転 \  /odom を見ながら /commands/velocity (Kobuki)
   drive_base {meters}   -> 直進       /  (差動二輪なので横移動は turn_base + drive_base)
 
@@ -23,7 +28,8 @@ from action_msgs.msg import GoalStatus
 from builtin_interfaces.msg import Duration
 from geometry_msgs.msg import Pose, Twist
 from moveit_msgs.action import ExecuteTrajectory, MoveGroup
-from moveit_msgs.msg import Constraints, JointConstraint, MoveItErrorCodes
+from moveit_msgs.msg import (Constraints, JointConstraint, MoveItErrorCodes,
+                             OrientationConstraint, PositionConstraint)
 from moveit_msgs.srv import GetCartesianPath
 from nav_msgs.msg import Odometry
 from rclpy.action import ActionClient, ActionServer, CancelResponse, GoalResponse
@@ -31,6 +37,8 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.signals import SignalHandlerOptions
+from sensor_msgs.msg import CameraInfo, Image, JointState
+from shape_msgs.msg import SolidPrimitive
 from std_msgs.msg import String
 from tf2_ros import Buffer, TransformListener
 
@@ -53,6 +61,7 @@ class SkillServer(Node):
             'limits.hand_rotation_deg': 15.0,
             'limits.base_forward_m': 0.30,
             'limits.base_turn_deg': 45.0,
+            'limits.approach_distance_m': 0.15,
             # MoveIt
             'arm_group': 'arm',
             'ee_link': 'link6',
@@ -66,10 +75,31 @@ class SkillServer(Node):
             'hand_speed_scale': 0.2,       # cartesian 軌道の時間を 1/scale 倍に引き伸ばす
             'gripper_group': 'gripper',
             'gripper_joint': 'joint7',
+            # joint7 = 指の間隔 [m] (piper_macro.xacro: 0..0.099、joint8 は mimic。
+            # 実機ドライバは /joint_states の joint7 に実測の開き幅を出す)
             'gripper_open': 0.07,
             'gripper_close': 0.0,
             'gripper_speed_scale': 0.5,
+            'gripper_hold_gap': 0.006,     # close 後の指の間隔がこれより広ければ「何か掴んでいる」
+            'gripper_gap_scale': 1.0,      # 指の間隔 = joint7 * scale (joint7 が片指なら 2.0)
+            'joint_states_topic': '/joint_states',
             'moveit_timeout': 30.0,
+            # home (SRDF の "zero" と同じ値が既定。実機に合わせて yaml で変える)
+            'arm_joints': ['joint1', 'joint2', 'joint3', 'joint4', 'joint5', 'joint6'],
+            'home_joints': [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            'home_speed_scale': 0.2,
+            # approach: link6 から指先までの距離と、指先の向き (link6 の +z)
+            'tcp_offset': 0.1358,
+            'approach_max_travel': 0.60,   # 1 回で手先が動いてよい距離
+            'approach_min_z': -1.0,        # 目標の z (base_link) がこれ未満なら拒否 (机に刺さる防止)
+            'detection_max_age': 120.0,    # これより古い detect 結果には approach しない
+            # 深度 (realsense: align_depth.enable:=true)
+            'use_depth': True,
+            'depth_topic': '/camera/camera/aligned_depth_to_color/image_raw',
+            'camera_info_topic': '/camera/camera/color/camera_info',
+            'depth_min': 0.10,
+            'depth_max': 3.0,
+            'depth_max_age': 1.0,
             # SAM3 / YOLOE
             'object_name_topic': '/object_name',
             'object_list_topic': '/sam3/object_list',
@@ -97,7 +127,8 @@ class SkillServer(Node):
             hand_translation_m=float(self.p('limits.hand_translation_m')),
             hand_rotation_deg=float(self.p('limits.hand_rotation_deg')),
             base_forward_m=float(self.p('limits.base_forward_m')),
-            base_turn_deg=float(self.p('limits.base_turn_deg')))
+            base_turn_deg=float(self.p('limits.base_turn_deg')),
+            approach_distance_m=float(self.p('limits.approach_distance_m')))
 
         self.cb = ReentrantCallbackGroup()
         self.busy = threading.Lock()
@@ -119,6 +150,20 @@ class SkillServer(Node):
         self.create_subscription(Sam3ObjectArray, str(self.p('object_list_topic')),
                                  self._on_objects, 5, callback_group=self.cb)
 
+        self.joint_lock = threading.Lock()
+        self.joints = {}          # name -> (position, monotonic receive time)
+        self.create_subscription(JointState, str(self.p('joint_states_topic')),
+                                 self._on_joint_states, 10, callback_group=self.cb)
+        self.depth_lock = threading.Lock()
+        self.depth_msg = None     # (Image, monotonic receive time)
+        self.camera_info = None
+        if bool(self.p('use_depth')):
+            self.create_subscription(Image, str(self.p('depth_topic')), self._on_depth, 1,
+                                     callback_group=self.cb)
+            self.create_subscription(CameraInfo, str(self.p('camera_info_topic')),
+                                     self._on_camera_info, 1, callback_group=self.cb)
+        self.last_detection = None   # approach 用: {'prompt','objects','time','odom'}
+
         self.cmd_pub = self.create_publisher(Twist, str(self.p('cmd_vel_topic')), 10)
         self.odom_lock = threading.Lock()
         self.odom = None          # (x, y, yaw, monotonic receive time)
@@ -132,7 +177,7 @@ class SkillServer(Node):
             cancel_callback=lambda _g: CancelResponse.ACCEPT,
             callback_group=self.cb)
         self.get_logger().info('skill server ready: /vlm_agent/execute_skill '
-                               '(move_hand, gripper, detect, turn_base, drive_base)')
+                               '(move_hand, gripper, home, detect, approach, turn_base, drive_base)')
 
     # ------------------------------------------------------------ action
     def _on_goal(self, goal):
@@ -214,6 +259,14 @@ class SkillServer(Node):
 
     # ------------------------------------------------------------ move_hand
     def _skill_move_hand(self, goal_handle, args):
+        pos, rot = self._hand_pose()
+        (tx, ty, tz), q = core.relative_hand_target(pos, rot, args)
+        ok, msg, data = self._cartesian_move(goal_handle, (tx, ty, tz), q)
+        if not ok:
+            return False, msg + '; try a smaller or different motion', data
+        return True, 'moved hand to (%.3f, %.3f, %.3f)' % (tx, ty, tz), data
+
+    def _hand_pose(self):
         base, ee = str(self.p('base_frame')), str(self.p('ee_link'))
         try:
             tf = self.tf_buffer.lookup_transform(base, ee, rclpy.time.Time(),
@@ -222,7 +275,12 @@ class SkillServer(Node):
             raise RuntimeError('cannot get the hand pose %s->%s from tf (is the arm driver / '
                                'robot_state_publisher running?): %s' % (base, ee, type(e).__name__))
         t, r = tf.transform.translation, tf.transform.rotation
-        (tx, ty, tz), q = core.relative_hand_target((t.x, t.y, t.z), (r.x, r.y, r.z, r.w), args)
+        return (t.x, t.y, t.z), (r.x, r.y, r.z, r.w)
+
+    def _cartesian_move(self, goal_handle, position, q):
+        """手先 (ee_link) を base_frame の目標姿勢へ直線補間で動かす。"""
+        base, ee = str(self.p('base_frame')), str(self.p('ee_link'))
+        tx, ty, tz = position
         target = Pose()
         target.position.x, target.position.y, target.position.z = tx, ty, tz
         (target.orientation.x, target.orientation.y,
@@ -244,9 +302,8 @@ class SkillServer(Node):
         res = self._wait_future(self.cartesian_cli.call_async(req), 10.0, goal_handle)
         min_frac = float(self.p('cartesian_min_fraction'))
         if res.error_code.val != MoveItErrorCodes.SUCCESS or res.fraction < min_frac:
-            return False, 'no straight-line path (%.0f%% reachable, error %d); try a smaller or ' \
-                'different motion' % (res.fraction * 100, res.error_code.val), \
-                {'fraction': res.fraction}
+            return False, 'no straight-line path (%.0f%% reachable, error %d)' % (
+                res.fraction * 100, res.error_code.val), {'fraction': res.fraction}
         traj = res.solution
         _slow_down(traj.joint_trajectory, float(self.p('hand_speed_scale')))
 
@@ -257,36 +314,83 @@ class SkillServer(Node):
                                float(self.p('moveit_timeout')))
         if out.error_code.val != MoveItErrorCodes.SUCCESS:
             return False, 'execution failed (MoveIt error %d)' % out.error_code.val, {}
-        return True, 'moved hand to (%.3f, %.3f, %.3f)' % (tx, ty, tz), \
-            {'position': [tx, ty, tz], 'orientation': list(q)}
+        return True, 'ok', {'position': [tx, ty, tz], 'orientation': list(q)}
+
+    def _move_group(self, goal_handle, group, constraints, speed):
+        goal = MoveGroup.Goal()
+        r = goal.request
+        r.group_name = group
+        r.num_planning_attempts = 3
+        r.allowed_planning_time = 5.0
+        r.max_velocity_scaling_factor = speed
+        r.max_acceleration_scaling_factor = speed
+        r.start_state.is_diff = True
+        r.goal_constraints.append(constraints)
+        goal.planning_options.plan_only = False
+        return self._run_action(self.move_group_cli, goal, goal_handle,
+                                float(self.p('moveit_timeout')))
 
     # ------------------------------------------------------------ gripper
     def _skill_gripper(self, goal_handle, args):
-        value = float(self.p('gripper_open' if args['command'] == 'open' else 'gripper_close'))
-        goal = MoveGroup.Goal()
-        r = goal.request
-        r.group_name = str(self.p('gripper_group'))
-        r.num_planning_attempts = 1
-        r.allowed_planning_time = 5.0
-        r.max_velocity_scaling_factor = float(self.p('gripper_speed_scale'))
-        r.max_acceleration_scaling_factor = float(self.p('gripper_speed_scale'))
-        r.start_state.is_diff = True
+        cmd = args['command']
+        value = float(self.p('gripper_open' if cmd == 'open' else 'gripper_close'))
         c = Constraints()
         jc = JointConstraint()
         jc.joint_name = str(self.p('gripper_joint'))
         jc.position = value
-        jc.tolerance_above = jc.tolerance_below = 0.005
+        jc.tolerance_above = jc.tolerance_below = 0.002
         jc.weight = 1.0
         c.joint_constraints.append(jc)
-        r.goal_constraints.append(c)
-        goal.planning_options.plan_only = False
-        out = self._run_action(self.move_group_cli, goal, goal_handle,
-                               float(self.p('moveit_timeout')))
+        t_start = time.monotonic()
+        try:
+            out = self._move_group(goal_handle, str(self.p('gripper_group')), c,
+                                   float(self.p('gripper_speed_scale')))
+            moveit_err = out.error_code.val
+        except (RuntimeError, TimeoutError) as e:
+            # 物を掴むと指が目標 (0) に届かず実行エラーになることがある -> 実際の間隔で判断する
+            moveit_err = str(e)
+        time.sleep(0.5)   # joint_states が追いつくのを待つ
+        pos = self._joint_position(jc.joint_name, newer_than=t_start)
+        gap = None if pos is None else abs(pos) * float(self.p('gripper_gap_scale'))
+        text, held = core.gripper_state_text(cmd, gap, float(self.p('gripper_hold_gap')))
+        data = {'command': cmd, 'target': value, 'gap': gap, 'holding': held}
+        if moveit_err != MoveItErrorCodes.SUCCESS:
+            if cmd == 'close' and held:
+                return True, text + ' (the fingers stopped on the object)', data
+            return False, 'gripper %s failed (MoveIt: %s); %s' % (cmd, moveit_err, text), data
+        return True, text, data
+
+    def _on_joint_states(self, msg):
+        now = time.monotonic()
+        with self.joint_lock:
+            for name, pos in zip(msg.name, msg.position):
+                self.joints[name] = (pos, now)
+
+    def _joint_position(self, name, newer_than=0.0):
+        with self.joint_lock:
+            v = self.joints.get(name)
+        if v is None or v[1] < newer_than:
+            return None
+        return v[0]
+
+    # ------------------------------------------------------------ home
+    def _skill_home(self, goal_handle, args):
+        names = [str(n) for n in self.p('arm_joints')]
+        values = [float(v) for v in self.p('home_joints')]
+        if len(names) != len(values):
+            raise ValueError('arm_joints and home_joints must have the same length')
+        c = Constraints()
+        for n, v in zip(names, values):
+            jc = JointConstraint()
+            jc.joint_name, jc.position = n, v
+            jc.tolerance_above = jc.tolerance_below = 0.01
+            jc.weight = 1.0
+            c.joint_constraints.append(jc)
+        out = self._move_group(goal_handle, str(self.p('arm_group')), c,
+                               float(self.p('home_speed_scale')))
         if out.error_code.val != MoveItErrorCodes.SUCCESS:
-            return False, 'gripper %s failed (MoveIt error %d)' % (
-                args['command'], out.error_code.val), {}
-        return True, 'gripper %s' % ('opened' if args['command'] == 'open' else 'closed'), \
-            {'joint': jc.joint_name, 'position': value}
+            return False, 'home failed (MoveIt error %d)' % out.error_code.val, {}
+        return True, 'arm is at the home pose', {'joints': dict(zip(names, values))}
 
     # ------------------------------------------------------------ detect
     def _on_objects(self, msg):
@@ -325,9 +429,129 @@ class SkillServer(Node):
                                           max([o.score for o in m.objects], default=0.0)))
         objs = [{'score': o.score, 'centroid_x': o.centroid_x, 'centroid_y': o.centroid_y,
                  'bbox_w': o.bbox_w, 'bbox_h': o.bbox_h} for o in best.objects]
+        note = self._add_3d(objs, best.width, best.height)
         text, data = core.summarize_detections(prompt, best.width, best.height, objs)
+        if note:
+            text += ' (' + note + ')'
         data['frames'] = len(frames)
+        with self.odom_lock:
+            od = self.odom
+        self.last_detection = {'prompt': prompt, 'objects': data['objects'],
+                               'time': time.monotonic(), 'odom': od}
         return True, text, data
+
+    # ------------------------------------------------------------ 深度 -> 3D
+    def _on_depth(self, msg):
+        with self.depth_lock:
+            self.depth_msg = (msg, time.monotonic())
+
+    def _on_camera_info(self, msg):
+        self.camera_info = msg
+
+    def _add_3d(self, objs, img_w, img_h):
+        """objs に 'xyz' (base_frame [m]) を書き足す。付けられないときは理由を返す。"""
+        if not objs or not bool(self.p('use_depth')):
+            return ''
+        with self.depth_lock:
+            dm = self.depth_msg
+        info = self.camera_info
+        if dm is None or info is None:
+            return 'no 3D: depth image or camera_info not received'
+        msg, t = dm
+        if time.monotonic() - t > float(self.p('depth_max_age')):
+            return 'no 3D: depth image is stale'
+        try:
+            depth = _depth_to_meters(msg)
+        except ValueError as e:
+            return 'no 3D: %s' % e
+        dh, dw = depth.shape
+        sx, sy = dw / max(1, int(img_w) or dw), dh / max(1, int(img_h) or dh)
+        kx, ky = dw / max(1, info.width or dw), dh / max(1, info.height or dh)
+        fx, fy, cx, cy = info.k[0] * kx, info.k[4] * ky, info.k[2] * kx, info.k[5] * ky
+        base = str(self.p('base_frame'))
+        try:
+            tf = self.tf_buffer.lookup_transform(base, msg.header.frame_id, rclpy.time.Time(),
+                                                 timeout=rclpy.duration.Duration(seconds=0.5))
+        except Exception as e:  # noqa: BLE001
+            return 'no 3D: no tf %s->%s (%s)' % (base, msg.header.frame_id, type(e).__name__)
+        tt, tr = tf.transform.translation, tf.transform.rotation
+        missing = 0
+        for o in objs:
+            u, v = o['centroid_x'] * sx, o['centroid_y'] * sy
+            z = core.object_depth(depth, u, v, o['bbox_w'] * sx, o['bbox_h'] * sy,
+                                  float(self.p('depth_min')), float(self.p('depth_max')))
+            if z is None:
+                missing += 1
+                continue
+            pc = core.deproject(u, v, z, fx, fy, cx, cy)
+            o['xyz'] = core.transform_point((tt.x, tt.y, tt.z), (tr.x, tr.y, tr.z, tr.w), pc)
+        return '%d without valid depth' % missing if missing else ''
+
+    # ------------------------------------------------------------ approach
+    def _skill_approach(self, goal_handle, args):
+        det = self.last_detection
+        if det is None:
+            return False, 'no detection yet; run detect first', {}
+        if time.monotonic() - det['time'] > float(self.p('detection_max_age')):
+            return False, 'the latest detection is too old; run detect again', {}
+        n = args['object']
+        objs = det['objects']
+        if n > len(objs):
+            return False, 'object #%d does not exist (latest detect of "%s" has %d)' % (
+                n, det['prompt'], len(objs)), {}
+        obj = objs[n - 1]
+        if 'xyz' not in obj:
+            return False, 'object #%d has no 3D position (no depth / tf); move with move_hand ' \
+                'instead' % n, {}
+        pos, q = self._hand_pose()
+        target = core.approach_target(obj['xyz'], q, args['distance'],
+                                      float(self.p('tcp_offset')))
+        travel = math.dist(pos, target)
+        if travel > float(self.p('approach_max_travel')):
+            return False, 'object #%d is %.2f m from the hand (limit %.2f m); move the base ' \
+                'closer first' % (n, travel, float(self.p('approach_max_travel'))), \
+                {'travel': travel}
+        if target[2] < float(self.p('approach_min_z')):
+            return False, 'the approach target is too low (z=%.2f m); point the gripper ' \
+                'differently' % target[2], {'target': list(target)}
+        ok, msg, data = self._cartesian_move(goal_handle, target, q)
+        how = 'straight line'
+        if not ok:
+            # 直線で行けないときは MoveIt に経路を任せる (向きは今のまま)
+            out = self._move_group(goal_handle, str(self.p('arm_group')),
+                                   self._pose_constraints(target, q),
+                                   float(self.p('hand_speed_scale')))
+            if out.error_code.val != MoveItErrorCodes.SUCCESS:
+                return False, 'cannot reach object #%d: %s, and planning failed (MoveIt ' \
+                    'error %d); try another gripper direction or move the base' % (
+                        n, msg, out.error_code.val), {'target': list(target)}
+            how = 'planned path'
+        return True, 'fingertips are now about %.2f m before "%s" #%d (moved %.2f m, %s)' % (
+            args['distance'], det['prompt'], n, travel, how), \
+            {'target': list(target), 'object_xyz': obj['xyz']}
+
+    def _pose_constraints(self, position, q):
+        base, ee = str(self.p('base_frame')), str(self.p('ee_link'))
+        c = Constraints()
+        pc = PositionConstraint()
+        pc.header.frame_id, pc.link_name = base, ee
+        box = SolidPrimitive()
+        box.type, box.dimensions = SolidPrimitive.SPHERE, [0.005]
+        pc.constraint_region.primitives.append(box)
+        center = Pose()
+        center.position.x, center.position.y, center.position.z = position
+        center.orientation.w = 1.0
+        pc.constraint_region.primitive_poses.append(center)
+        pc.weight = 1.0
+        oc = OrientationConstraint()
+        oc.header.frame_id, oc.link_name = base, ee
+        (oc.orientation.x, oc.orientation.y, oc.orientation.z, oc.orientation.w) = q
+        oc.absolute_x_axis_tolerance = oc.absolute_y_axis_tolerance = 0.05
+        oc.absolute_z_axis_tolerance = 0.05
+        oc.weight = 1.0
+        c.position_constraints.append(pc)
+        c.orientation_constraints.append(oc)
+        return c
 
     # ------------------------------------------------------------ turn_base / drive_base
     def _on_odom(self, msg):
@@ -357,6 +581,7 @@ class SkillServer(Node):
                               'moved %.2f m' % args['meters'])
 
     def _run_base(self, motion, message):
+        self.last_detection = None   # 台車が動くと detect の 3D 位置 (base_link) は無効
         try:
             motion()
             od = self._fresh_odom()
@@ -410,6 +635,21 @@ def _twist(vx, wz):
     t.linear.x = float(vx)
     t.angular.z = float(wz)
     return t
+
+
+def _depth_to_meters(msg):
+    """sensor_msgs/Image (16UC1 [mm] / 32FC1 [m]) -> numpy (H, W) [m]。cv_bridge (cv2) を使わない。"""
+    import numpy as np
+    if msg.encoding in ('16UC1', 'mono16'):
+        dtype, scale = np.dtype(np.uint16), 0.001
+    elif msg.encoding == '32FC1':
+        dtype, scale = np.dtype(np.float32), 1.0
+    else:
+        raise ValueError('unsupported depth encoding %s' % msg.encoding)
+    dtype = dtype.newbyteorder('>' if msg.is_bigendian else '<')
+    row = msg.step // dtype.itemsize
+    arr = np.frombuffer(bytes(msg.data), dtype=dtype).reshape(msg.height, row)[:, :msg.width]
+    return arr.astype(np.float32) * scale
 
 
 def _slow_down(jt, scale):
