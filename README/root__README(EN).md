@@ -1,6 +1,8 @@
+> このファイルは リポジトリのルート(`piper_ros/`、AgileX 公式 README の英語版) の README です(元の場所: `README(EN).MD`)。
+
 # AgileX Robotic Arm (humble)
 
-[CN](README.MD)
+[CN](root__README(中国語).md)
 
 ![ubuntu](https://img.shields.io/badge/Ubuntu-22.04-orange.svg)
 
@@ -403,8 +405,8 @@ int32 mode2
 
 | Description | Documentation |
 |---|---|
-| MoveIt | [MoveIt README](src/piper_moveit/README(EN).md) |
-| Simulation | [Simulation README](src/piper_sim/README(EN).md) |
+| MoveIt | [MoveIt README](src__piper_moveit__README(EN).md) |
+| Simulation | [Simulation README](src__piper_sim__README(EN).md) |
 
 ## Q&A
 

@@ -1,3 +1,5 @@
+> このファイルは `docker/scripts/` の README です(元の場所: `docker/scripts/README-flexbe-vscode.md`)。
+
 # FlexBE App VIEW SOURCE → ホスト VS Code (ROS 2 Humble)
 
 ## 対象環境

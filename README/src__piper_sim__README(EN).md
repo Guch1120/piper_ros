@@ -1,6 +1,8 @@
+> このファイルは `src/piper_sim/`(英語版) の README です(元の場所: `src/piper_sim/README(EN).md`)。
+
 # piper_sim
 
-[中文](README.md)
+[中文](src__piper_sim__README.md)
 
 ![ubuntu](https://img.shields.io/badge/Ubuntu-22.04-orange.svg)
 
@@ -167,9 +169,9 @@ ros2 launch piper_description display_no_gripper_urdf.launch.py
 
 ### Control Parameter Introduction
 
-[Control parameters for the gripper version](../piper_description/mujoco_model/piper_description.xml)
+[Control parameters for the gripper version](../src/piper_description/mujoco_model/piper_description.xml)
 
-[Control parameters for the non-gripper version](../piper_description/mujoco_model/piper_no_gripper_description.xml)
+[Control parameters for the non-gripper version](../src/piper_description/mujoco_model/piper_no_gripper_description.xml)
 
 - `damping="100"` → Adjust joint damping
 - `kp="10000"` → Adjust joint control gain

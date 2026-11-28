@@ -1,6 +1,8 @@
+> このファイルは `src/piper_moveit/`(中国語原文) の README です(元の場所: `src/piper_moveit/README.md`)。
+
 # Piper_Moveit2
 
-[EN](README(EN).md)
+[EN](src__piper_moveit__README(EN).md)
 
 ![ubuntu](https://img.shields.io/badge/Ubuntu-22.04-orange.svg)
 
@@ -39,7 +41,7 @@ source ~/.bashrc
 
 ### 3.1 开启piper_ros
 
-按照[piper_ros](../../README.MD#1-安装方法)配置完后
+按照[piper_ros](root__README(中国語).md#1-安装方法)配置完后
 
 ```bash
 cd ~/piper_ros
@@ -75,7 +77,7 @@ ros2 launch piper_no_gripper_moveit demo.launch.py
 ros2 launch piper_with_gripper_moveit demo.launch.py
 ```
 
-![piper_moveit](../../asserts/pictures/piper_moveit.png)
+![piper_moveit](../asserts/pictures/piper_moveit.png)
 
 可以直接拖动机械臂末端的箭头控制机械臂
 
@@ -87,7 +89,7 @@ ros2 launch piper_with_gripper_moveit demo.launch.py
 
 #### 4.1.1 运行gazebo
 
-见 [piper_gazebo](../piper_sim/README.md#1-gazebo仿真)
+见 [piper_gazebo](src__piper_sim__README.md#1-gazebo仿真)
 
 #### 5.1.2 moveit控制
 
@@ -118,7 +120,7 @@ ros2 launch piper_no_gripper_moveit piper_moveit.launch.py
 
 #### 5.2.2 运行mujoco
 
-见 [piper_mujoco](../piper_sim/README.md#2-mujoco仿真)
+见 [piper_mujoco](src__piper_sim__README.md#2-mujoco仿真)
 
 注：**关闭可以使用ctrl+C+\\**
 

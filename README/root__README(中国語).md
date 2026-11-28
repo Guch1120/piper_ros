@@ -1,9 +1,11 @@
+> このファイルは リポジトリのルート(`piper_ros/`、AgileX 公式 README の中国語原文) の README です(元の場所: `README.MD`)。
+
 # piper 机械臂ROS(humble)
 
 ![ubuntu](https://img.shields.io/badge/Ubuntu-22.04-orange.svg)
 ![bash](https://img.shields.io/badge/bash-green.svg)
 
-[EN](README(EN).MD)
+[EN](root__README(EN).md)
 
 python_version >= "3.10"
 
@@ -24,8 +26,8 @@ git checkout humble
 
 |说明 |文档|
 |---|---|
-|Moveit|[Moveit README](src/piper_moveit/README.md)|
-|仿真|[仿真 README](src/piper_sim/README.md)|
+|Moveit|[Moveit README](src__piper_moveit__README.md)|
+|仿真|[仿真 README](src__piper_sim__README.md)|
 
 ## 0 注意URDF版本
 

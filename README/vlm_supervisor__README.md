@@ -1,3 +1,5 @@
+> このファイルは `vlm_supervisor/` の README です(元の場所: `vlm_supervisor/README.md`)。
+
 # VLM Supervisor × FlexBE
 
 FlexBE の Nominal execution を維持したまま、VLM を上位の状況判断層として追加する。

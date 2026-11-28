@@ -1,3 +1,5 @@
+> このファイルは リポジトリのルート(`piper_ros/`) の README です(元の場所: `README_ROBOT_CORE.md`)。
+
 # Cotyaka 自動起動 / Robot Core / System Monitor / Audio
 
 NUC 上でコチャカを電源投入後に自動起動するための構成です。

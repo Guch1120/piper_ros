@@ -1,3 +1,5 @@
+> このファイルは `src/iphone_llm/`(ROS 2 パッケージ iphone_llm) の README です(元の場所: `src/iphone_llm/README.md`)。
+
 # iphone_llm
 
 USB 接続した iPhone(`Local_LLM_by_using_MobilePhone` アプリ、OpenAI 互換サーバ)を

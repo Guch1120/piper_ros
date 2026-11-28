@@ -1,3 +1,5 @@
+> このファイルは `src/vlm_agent/`(ROS 2 パッケージ vlm_agent) の README です(元の場所: `src/vlm_agent/README.md`)。
+
 # vlm_agent
 
 iPhone 上の VLM(`Local_LLM_by_using_MobilePhone`)に、カメラ画像を見て「次の 1 動作」を判断させます。

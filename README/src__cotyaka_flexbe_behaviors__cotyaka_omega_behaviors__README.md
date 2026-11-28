@@ -1,3 +1,5 @@
+> このファイルは `src/cotyaka_flexbe_behaviors/cotyaka_omega_behaviors/` の README です(元の場所: `src/cotyaka_flexbe_behaviors/cotyaka_omega_behaviors/README.md`)。
+
 # cotyaka_omega のための FlexBE ステートとビヘイビア
 
 新規プロジェクトで使用するためのビヘイビアリポジトリの汎用テンプレート
@@ -76,7 +78,7 @@ FlexBE ビヘイビアを提供するパッケージは、`package.xml` 内の e
 
 ビヘイビアは通常、FlexBE UI によって編集および生成されます。
 これらの生成されたファイルは、ルートワークスペースの `install` フォルダに保存されます。
-`WORKSPACE_ROOT` 環境変数が存在することを前提として、保存されたビヘイビア（Python 実装とマニフェスト `.xml` ファイルの両方）を長期保存用にプロジェクトのソースフォルダへコピーするためのシンプルな [`copy_behavior`](cotyaka_omega_flexbe_behaviors/bin/copy_behavior) スクリプトを提供しています。
+`WORKSPACE_ROOT` 環境変数が存在することを前提として、保存されたビヘイビア（Python 実装とマニフェスト `.xml` ファイルの両方）を長期保存用にプロジェクトのソースフォルダへコピーするためのシンプルな [`copy_behavior`](../src/cotyaka_flexbe_behaviors/cotyaka_omega_behaviors/cotyaka_omega_flexbe_behaviors/bin/copy_behavior) スクリプトを提供しています。
 使用方法を確認するには、`ros2 run cotyaka_omega_flexbe_behavior copy_behavior` を使用してください。
 このスクリプトは、このリポジトリのベースフォルダから実行する必要があります。
 

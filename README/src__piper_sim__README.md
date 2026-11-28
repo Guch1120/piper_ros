@@ -1,6 +1,8 @@
+> このファイルは `src/piper_sim/`(中国語原文) の README です(元の場所: `src/piper_sim/README.md`)。
+
 # piper_sim
 
-[EN](README(EN).md)
+[EN](src__piper_sim__README(EN).md)
 
 ![ubuntu](https://img.shields.io/badge/Ubuntu-22.04-orange.svg)
 
@@ -167,9 +169,9 @@ ros2 launch piper_description display_no_gripper_urdf.launch.py
 
 #### 控制参数介绍
 
-[有夹爪控制参数](../piper_description/mujoco_model/piper_description.xml)
+[有夹爪控制参数](../src/piper_description/mujoco_model/piper_description.xml)
 
-[无夹爪控制参数](../piper_description/mujoco_model/piper_no_gripper_description.xml)
+[无夹爪控制参数](../src/piper_description/mujoco_model/piper_no_gripper_description.xml)
 
 - damping="100 更改关节阻尼
 
