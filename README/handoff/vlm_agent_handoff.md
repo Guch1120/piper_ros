@@ -20,7 +20,7 @@ iPhone 上の VLM(Local_Mobile_LLM)がカメラ画像を見て「次の 1 動作
 | `src/vlm_agent` | `agent_node`, `skill_server`, `operator_cli`、`core.py`(ROS 非依存の検証・計算、単体テスト 29 本)、launch・config |
 | `src/iphone_llm` | 既存のブリッジ。画像変換を cv2 から Pillow に変更(GPU コンテナの cv2 が numpy 2 と非互換のため) |
 
-詳しい仕様は `src/vlm_agent/README.md` を見てください。
+詳しい仕様は `README/src__vlm_agent__README.md` を見てください。
 
 ### スキル(VLM が選べる基本動作)
 

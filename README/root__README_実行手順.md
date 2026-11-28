@@ -106,7 +106,7 @@ Terminator起動時 (`bash RUN-DOCKER-CONTAINER.bash` 実行時)、以下のコ�
 5. `ros2 launch piper_with_gripper_moveit piper_real_moveit.launch.py`
 6. `ros2 run piper moveit_client`
 
-VLM 自律動作(`src/vlm_agent/README.md`)用のペインは次の 3 つです。
+VLM 自律動作(`README/src__vlm_agent__README.md`)用のペインは次の 3 つです。
 
 - `cmd_iphone_forward`: **ホスト側**で iPhone への USB 転送(`docker/scripts/iphone-usb-forward.bash`)
 - `cmd_vlm_agent`: `ros2 launch vlm_agent vlm_agent.launch.py mode:=confirm with_bridge:=true`
