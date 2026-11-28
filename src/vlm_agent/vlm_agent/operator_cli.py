@@ -53,6 +53,10 @@ def _show_proposal(p):
     print('  action  : %s %s' % (p['skill'], json.dumps(p.get('args', {}), ensure_ascii=False)))
     for w in p.get('warnings', []):
         print('  warning : %s' % w)
+    if p['skill'] == 'fail':
+        print('  VLM が諦めようとしています。y = 終了を認める / n = 却下して続けさせる')
+        print('  accept fail? [Y/n/s(top)] ', end='', flush=True)
+        return
     print('  execute? [Y/n/s(top)] ', end='', flush=True)
 
 

@@ -252,3 +252,12 @@ def test_shift_parse_and_target():
     assert p == (0.2, -0.04, 0.3) and q2 == q
     p, _ = core.shift_target((0.2, 0.0, 0.3), q, 'up', 0.04)
     assert abs(p[2] - 0.34) < 1e-12
+
+
+def test_early_fail_rejected_until_min_steps():
+    # step は fail 自身を含む。それまでに動いた手数 (step - 1) が min_steps 未満なら拒否
+    assert core.early_fail_feedback(1, 5) is not None
+    msg = core.early_fail_feedback(5, 5)
+    assert msg is not None and '4 step' in msg and 'look' in msg
+    assert core.early_fail_feedback(6, 5) is None
+    assert core.early_fail_feedback(1, 0) is None    # 0 = 無効

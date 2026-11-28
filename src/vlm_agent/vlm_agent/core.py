@@ -121,6 +121,27 @@ def build_user_prompt(task: str, history: List[dict], step: int, max_steps: int,
     return '\n'.join(lines)
 
 
+EARLY_FAIL_MESSAGE = (
+    'fail was not accepted: only {step} step(s) taken so far (at least {min_steps} needed). '
+    'Do not give up yet. Look around first (look up/down/left/right, turn_base, '
+    'or detect with a different object name), then decide again.')
+OPERATOR_REJECTED_FAIL_MESSAGE = (
+    'fail was rejected by the operator: the task is still possible. '
+    'Try a different approach (change the viewpoint with look/shift/turn_base, '
+    'or detect with a different object name).')
+
+
+def early_fail_feedback(step: int, min_steps: int) -> Optional[str]:
+    """step 手目の fail を受け付けないとき、その理由 (VLM に返す文)。受け付けるなら None。
+
+    step は今回の fail 自身を含む手数。step - 1 手 (実際に動いた手数) が min_steps 未満なら拒否する。
+    """
+    taken = step - 1
+    if taken < int(min_steps):
+        return EARLY_FAIL_MESSAGE.format(step=taken, min_steps=int(min_steps))
+    return None
+
+
 def format_history_entry(h: dict) -> str:
     args = json.dumps(h.get('args', {}), ensure_ascii=False, separators=(',', ':'))
     status = 'ok' if h.get('success') else 'FAILED'

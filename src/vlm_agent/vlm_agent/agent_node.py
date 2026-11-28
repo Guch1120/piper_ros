@@ -4,6 +4,9 @@
 1 ステップ = 画像付きで iphone_llm ブリッジに問い合わせ -> 応答を検証・クランプ
            -> (mode に応じて承認) -> /vlm_agent/execute_skill -> 結果を履歴に積む。
 VLM が done / fail を返すか、max_steps に達するか、/vlm_agent/stop で終了。
+ただし fail は早すぎる諦めを防ぐため、
+  - min_steps_before_fail 手より前の fail は受け付けず、「まず周りを見て」と返して続行 (全モード)
+  - confirm モードで confirm_fail=true なら fail も承認を求め、却下されたら理由を返して続行
 
 入力:  /vlm_agent/task (std_msgs/String)  タスク文。実行中は受け付けない
        /vlm_agent/stop (std_msgs/Empty)   即停止 (実行中のスキルもキャンセル)
@@ -57,6 +60,8 @@ class VlmAgent(Node):
             'max_steps': 20,
             'history_len': 6,
             'max_invalid_replies': 3,          # 連続して不正な応答がこの回数続いたら fail
+            'min_steps_before_fail': 5,        # これより少ない手数での fail は受け付けない (0 = 無効)
+            'confirm_fail': True,              # confirm モードで fail も承認を求める
             'settle_sec': 0.7,                 # 動作後、新しいフレームが届くまで待つ
             'llm_request_topic': '/iphone_llm/request',
             'llm_response_topic': '/iphone_llm/response',
@@ -217,6 +222,17 @@ class VlmAgent(Node):
                 rec['decision'] = dec.to_dict()
                 self.get_logger().info('step %d: %s %s  (%s)' % (
                     step, dec.skill, json.dumps(dec.args, ensure_ascii=False), dec.thought))
+                if dec.skill == 'fail':
+                    rejected = self._review_fail(seq, step, task, dec)
+                    if rejected:
+                        # 諦めさせずに続行する。fail も 1 手として数え、理由を履歴で VLM に見せる
+                        self.get_logger().info('step %d: fail not accepted: %s' % (step, rejected))
+                        entry = {'step': step, 'skill': 'fail', 'args': dec.args,
+                                 'success': False, 'message': rejected}
+                        history.append(entry)
+                        rec['result'] = entry
+                        self._log(run_dir, rec)
+                        continue
                 if dec.terminal:
                     self._log(run_dir, rec)
                     outcome, reason = dec.skill, dec.args.get('reason', '')
@@ -238,6 +254,16 @@ class VlmAgent(Node):
         self._log(run_dir, {'end': outcome, 'reason': reason, 'steps': step})
         self._status('idle', episode=seq, last_outcome=outcome, reason=reason)
         self.get_logger().info('episode %d end: %s (%s)' % (seq, outcome, reason))
+
+    def _review_fail(self, seq, step, task, dec):
+        """fail を受け付けないなら VLM に返す理由、受け付けるなら None。"""
+        early = core.early_fail_feedback(step, int(self.p('min_steps_before_fail')))
+        if early:
+            return early
+        if str(self.p('mode')) == 'confirm' and bool(self.p('confirm_fail')):
+            if not self._wait_approval(seq, step, task, dec):
+                return core.OPERATOR_REJECTED_FAIL_MESSAGE
+        return None
 
     def _act(self, seq, step, task, dec):
         mode = str(self.p('mode'))
