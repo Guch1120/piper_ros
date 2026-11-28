@@ -65,6 +65,12 @@
 
 サブモジュールの中の Markdown は動かさず、サブモジュールごとの案内 README(概要・使われ方・取得元・中の文書へのリンク)をここに置いています。
 
+各案内の下半分(取得元と Markdown の一覧)は、そのときの checkout から自動生成しています。サブモジュールのブランチやコミットを切り替えたら、リポジトリのルートで次を実行して作り直してください(手書きの概要などは変わりません)。
+
+```bash
+python3 README/tools/update_submodule_guides.py
+```
+
 | ファイル | サブモジュール |
 |---|---|
 | `submodule__ROS-TCP-Endpoint.md` | `ROS-TCP-Endpoint/`(ROS TCP Endpoint(Unity Technologies)) |
