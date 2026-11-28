@@ -11,6 +11,13 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 echo "vlm_agent / iphone_llm の依存関係をインストールします..."
 apt-get update
 apt-get install -y python3-pil python3-requests
+# 新しいコンテナで単体実行された場合 (setup/piper.bash 未実行) に備える
+if [ ! -f /etc/ros/rosdep/sources.list.d/20-default.list ]; then
+    rosdep init
+fi
+if [ ! -d "$HOME/.ros/rosdep/sources.cache" ]; then
+    rosdep update
+fi
 # --ignore-src は --from-paths に含めたソースだけを除外するので、
 # vlm_agent が依存するワークスペース内の sam3_bridge も列挙する
 rosdep install -i --from-paths \

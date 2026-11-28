@@ -64,23 +64,34 @@ bash RUN-DOCKER-CONTAINER.bash
 ```
 これでコンテナ起動→コンテナ入り→コンテナ内のterminator起動までできる
 
-## GPU (NVIDIA) の無い PC
-`RUN-DOCKER-CONTAINER.bash` と `exec-in-docker-container.bash` は `nvidia-smi` で GPU の有無を判定します(`docker/scripts/compose-files.bash`)。
-GPU が無ければ `docker/docker-compose.cpu.yml` を重ねて起動します。
-
-- ベースイメージは `ubuntu:22.04`、torch は CPU 版になります。
-- GPU 予約は外れ、イメージ名は `piper-ros-humble-dev:cpu` です(GPU 版 `:latest` と共存できます)。
-- `PIPER_GPU=0` で強制的に CPU 版、`PIPER_GPU=1` で強制的に GPU 版にできます。
+## GPU (NVIDIA) の無い PC (NUC)
+NUC では次のスクリプトで起動します。
 
 ```
-# 初回は CPU 版イメージをビルド (GPU 版と同じく数十分かかる)
-docker compose -f docker/docker-compose.yml -f docker/docker-compose.cpu.yml build piper-humble-dev
-bash RUN-DOCKER-CONTAINER.bash            # 自動判定
-PIPER_GPU=0 bash RUN-DOCKER-CONTAINER.bash  # GPU がある PC で CPU 版を試す
+bash RUN-DOCKER-CONTAINER-NUC.bash
 ```
 
-コンテナ内のセットアップは GPU 版と同じく `bash setup_all.bash` です。
-`sam3_noros`(GPU 版 SAM3 サーバ)は GPU が必須です。CPU の PC では HSR/sam3 の CPU 版 gRPC サーバを使ってください。
+Terminator のレイアウトと各ペインのコマンドは GPU 版と同じ(`piper-arm`)です。CPU 版の開発コンテナ構成は次のとおりです。
+
+| 項目 | GPU 版 | CPU 版(NUC) |
+|---|---|---|
+| コンテナ | `piper-humble-dev` | `piper-humble-dev-cpu` |
+| イメージ | `piper-ros-humble-dev:latest` | `piper-ros-humble-dev:cpu`(ubuntu:22.04 + CPU 版 torch) |
+| compose | `docker/docker-compose.yml` | `docker-compose.yml` + `docker/docker-compose.cpu.yml`(プロジェクト `piper-ros-cpu`、GPU 予約なし) |
+
+- CPU 版は別プロジェクト・別コンテナ名なので、GPU 機で試しても GPU 版のコンテナには触りません。
+- `RUN-DOCKER-CONTAINER.bash` も `nvidia-smi` で GPU の有無を判定し、GPU が無ければ CPU 版で起動します。`PIPER_GPU=0/1` で強制できます。
+
+初回だけ、次の 2 つを実行します。
+
+```
+docker compose -f docker/docker-compose.yml -f docker/docker-compose.cpu.yml build piper-humble-dev   # 数十分
+bash RUN-DOCKER-CONTAINER-NUC.bash
+# piper の shell ペイン(コンテナ内)で
+bash setup_all.bash
+```
+
+`sam3_noros`(GPU 版 SAM3 サーバ)は GPU が必須です。NUC では HSR/sam3 の CPU 版 gRPC サーバを使ってください。
 
 # 自動実行コマンドについて
 Terminator起動時 (`bash RUN-DOCKER-CONTAINER.bash` 実行時)、以下のコマンドが各ウィンドウで自動的に実行されます。

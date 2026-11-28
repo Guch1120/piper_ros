@@ -66,6 +66,7 @@ def main(args=None):
     print('vlm_agent operator: type a task and Enter to start. "s" = stop. Ctrl-C to quit.')
     pending = None       # 承認待ちの提案
     last_status = {}
+    reported = set()     # 終了を表示済みのエピソード番号
     prompt_shown = False
     try:
         while rclpy.ok():
@@ -92,7 +93,8 @@ def main(args=None):
                 except json.JSONDecodeError:
                     st = {}
                 if st.get('state') == 'idle' and st.get('last_outcome') and \
-                        st.get('episode') != last_status.get('episode'):
+                        st.get('episode') not in reported:
+                    reported.add(st.get('episode'))
                     print('\n[episode %s finished] %s: %s' % (
                         st.get('episode'), st.get('last_outcome'), st.get('reason', '')))
                     prompt_shown = False

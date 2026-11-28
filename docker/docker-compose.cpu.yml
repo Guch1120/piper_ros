@@ -6,11 +6,15 @@
 #
 # - ベースを CUDA 無しの ubuntu:22.04 に、torch を CPU 版 wheel にする
 # - GPU 予約 (deploy.resources) を外す
-# - イメージ名を :cpu にして GPU 版 (:latest) と共存させる
+# - イメージ名を :cpu、compose のプロジェクト名とコンテナ名も別にして GPU 版と共存させる
+#   (同じプロジェクト・サービスのままだと、GPU 機で CPU 版を起動した時に compose が GPU 版の
+#    コンテナを作り直し、コンテナ内で setup した MoveIt 等が消えるため)
 # sam3_noros (GPU 版 SAM3 サーバ) は GPU 必須のまま。CPU では HSR/sam3 の CPU 版 gRPC サーバを使う。
+name: piper-ros-cpu
 services:
   piper-humble-dev:
     image: piper-ros-humble-dev:cpu
+    container_name: piper-humble-dev-cpu
     build:
       args:
         BASE_IMAGE: ubuntu:22.04

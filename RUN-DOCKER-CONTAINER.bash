@@ -26,7 +26,8 @@ cd "$PROJECT_DIR"
 # GPU の有無で docker-compose.yml (+ docker-compose.cpu.yml) を選ぶ -> PIPER_COMPOSE_FILES
 # PIPER_GPU=0 で強制 CPU、PIPER_GPU=1 で強制 GPU
 source "$PROJECT_DIR/docker/scripts/compose-files.bash"
-DOCKER_CONTAINER_NAME="piper-humble-dev"
+DOCKER_CONTAINER_NAME="$PIPER_DEV_CONTAINER"   # GPU: piper-humble-dev / CPU: piper-humble-dev-cpu
+DOCKER_SERVICE_NAME="piper-humble-dev"
 TERMINATOR_CONFIG="$PROJECT_DIR/.config/terminator/config"
 TERMINATOR_LAYOUT="piper-arm"
 
@@ -121,11 +122,11 @@ echo "[INFO] terminator config: $TERMINATOR_CONFIG"
 xhost +local:docker
 
 echo "[INFO] docker mode: $PIPER_COMPOSE_MODE (PIPER_GPU=${PIPER_GPU:-auto})"
-if docker compose "${PIPER_COMPOSE_FILES[@]}" ps "$DOCKER_CONTAINER_NAME" --status running | grep -q "$DOCKER_CONTAINER_NAME"; then
+if docker compose "${PIPER_COMPOSE_FILES[@]}" ps "$DOCKER_SERVICE_NAME" --status running | grep -q "$DOCKER_CONTAINER_NAME"; then
     echo "[INFO] $DOCKER_CONTAINER_NAME コンテナは既に起動中"
 else
     echo "[INFO] $DOCKER_CONTAINER_NAME コンテナを起動"
-    docker compose "${PIPER_COMPOSE_FILES[@]}" up -d "$DOCKER_CONTAINER_NAME"
+    docker compose "${PIPER_COMPOSE_FILES[@]}" up -d "$DOCKER_SERVICE_NAME"
 fi
 
 if [ ! -f "$TERMINATOR_CONFIG" ]; then

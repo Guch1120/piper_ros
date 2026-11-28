@@ -20,8 +20,23 @@ fi
 
 shift
 
+# CPU 版の上書き (別プロジェクト) は piper-humble-dev サービスだけに使う
+TARGET_DESC="$CONTAINER_NAME"
+if [ "$CONTAINER_NAME" = "piper-humble-dev" ]; then
+    TARGET_DESC="$PIPER_DEV_CONTAINER ($PIPER_COMPOSE_MODE)"   # 実際に入るコンテナ名
+else
+    PIPER_COMPOSE_FILES=("${PIPER_COMPOSE_BASE[@]}")
+fi
+
+# GPU 必須のサービスは CPU モード (NUC) では起動しない
+if [ "$PIPER_COMPOSE_MODE" = "cpu" ] && [ "$CONTAINER_NAME" = "sam3_noros" ]; then
+    echo "[WARN] sam3_noros (GPU 版 SAM3 サーバ) は GPU が必要なため、CPU モードでは起動しません"
+    echo "[WARN] CPU では HSR/sam3 の CPU 版 gRPC サーバ (HSR/sam3/docker/cpu/run_server.bash) を使ってください"
+    exit 0
+fi
+
 if ! docker compose "${PIPER_COMPOSE_FILES[@]}" ps "$CONTAINER_NAME" --status running | grep -q "$CONTAINER_NAME"; then
-    echo "[INFO] starting container: $CONTAINER_NAME ($PIPER_COMPOSE_MODE)"
+    echo "[INFO] starting container: $TARGET_DESC"
     docker compose "${PIPER_COMPOSE_FILES[@]}" up -d "$CONTAINER_NAME"
 fi
 
@@ -37,7 +52,7 @@ if [ -n "${IPHONE_LLM_API_KEY:-}" ]; then
     EXEC_ENV=(-e IPHONE_LLM_API_KEY)
 fi
 
-echo "[INFO] exec into container: $CONTAINER_NAME"
+echo "[INFO] exec into container: $TARGET_DESC"
 if [ $# -eq 0 ]; then
     echo "[INFO] command: bash"
     echo "----------------------------------------"
