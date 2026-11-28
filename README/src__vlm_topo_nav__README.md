@@ -34,12 +34,16 @@ keyop で Kobuki を走らせながら記録します。
 
 | 位置 | 場所 | 打つコマンド |
 |---|---|---|
-| 左上 | piper コンテナ | `ros2 launch vlm_topo_nav map_builder.launch.py map_name:=<名前>` |
-| 右上 | piper コンテナ | `ros2 run vlm_topo_nav builder_cli` |
+| 上段左 | piper コンテナ | `ros2 launch vlm_topo_nav map_builder.launch.py map_name:=<名前>` |
+| 上段中 | piper コンテナ | `ros2 run vlm_topo_nav builder_cli` |
+| 上段右 | Kobuki コンテナ | keyop(1 つ目のタブと同じ。Enter で起動) |
 | 左下 | ホスト | `bash docker/scripts/record-topo-bag.bash <名前> --note "状況のメモ"` |
 | 右下 | ホスト | `bash docker/scripts/kobuki-signal.bash` |
 
-Kobuki コア・keyop・URG・RealSense・SAM3・iPhone 転送は、1 つ目のタブのペインで起動します。
+Kobuki コア・URG・RealSense・SAM3・iPhone 転送は、1 つ目のタブのペインで起動します。
+
+- **keyop は、どちらか一方のタブでだけ起動してください。** keyop は速度指令を出し続けるので、2 つ起動すると、操作していない方が出す 0 の指令とぶつかります。
+- キー入力は、フォーカスのあるペインにしか届きません。keyop と builder_cli は隣どうしに置いてあるので、Alt+←/→ でフォーカスを移してください(クリックでも移せます)。
 
 ### 止めるタイミングの知らせ方(NUC にスピーカが無いため)
 

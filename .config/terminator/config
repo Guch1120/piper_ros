@@ -789,17 +789,28 @@
       type = HPaned
       parent = topo_v
       order = 0
-      ratio = 0.5
+      ratio = 0.333
     [[[topo_t1]]]
       type = Terminal
       parent = topo_h1
       order = 0
       profile = cmd_topo_map_builder
       uuid = 1cdddf74-6b95-45d2-b8b1-0c8e0e575179
-    [[[topo_t2]]]
-      type = Terminal
+    [[[topo_h1b]]]
+      type = HPaned
       parent = topo_h1
       order = 1
+      ratio = 0.5
+    [[[topo_t5]]]
+      type = Terminal
+      parent = topo_h1b
+      order = 1
+      profile = cmd_kobuki_keyop
+      uuid = 78ec52ea-2e65-4f9f-aeee-429551294c9a
+    [[[topo_t2]]]
+      type = Terminal
+      parent = topo_h1b
+      order = 0
       profile = cmd_topo_builder_cli
       uuid = 2234f92e-090f-4096-8b15-3628f5470a12
     [[[topo_h2]]]

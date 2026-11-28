@@ -48,6 +48,9 @@ MAIN_TOPICS=(
     /scan
     # RealSense (カラーは JPEG 圧縮版)
     /camera/camera/color/image_raw/compressed /camera/camera/color/camera_info
+    # D435i の IMU (加速度+ジャイロ)。RealSense を enable_accel:=true enable_gyro:=true unite_imu_method:=2
+    # で起動したときだけ出る。Kobuki のジャイロは角速度だけで加速度が無いので、滑りの検証に使う
+    /camera/camera/imu
     # アーム (カメラの tf の元)
     /joint_states /robot_description
     # 地図作りと、その中で使う VLM・SAM3
