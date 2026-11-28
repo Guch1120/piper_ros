@@ -1,3 +1,5 @@
+> このファイルは `src/sam3/markdown/` の文書です(元の場所: `src/sam3/markdown/QUICKSTART_JA.md`)。
+
 # SAM3 with ROS2 - クイックスタートガイド
 
 ## Docker環境の起動
@@ -7,7 +9,7 @@
 デフォルトでは、RTX 5000番台（Blackwell）などの最新GPUに対応するため、**PyTorch 2.9 (CUDA 12.8対応)** を使用します。
 特別な設定なしで `docker compose build` を実行すれば、最新の環境が構築されます。
 
-安定版を使用したい場合は、`DOCKER_SETUP.md` を参照してください。
+安定版を使用したい場合は、`README/src__sam3__markdown__DOCKER_SETUP.md` を参照してください。
 
 cudaは12.8,pytorchは2.9.0をインストールしている. \      
 参考：https://en.wikipedia.org/wiki/CUDA#GPUs_supported

@@ -1,3 +1,5 @@
+> このファイルは `src/sam3/scripts/eval/gold/` のREADMEです(元の場所: `src/sam3/scripts/eval/gold/README.md`)。
+
 # SA-Co/Gold benchmark
 
 SA-Co/Gold is a benchmark for promptable concept segmentation (PCS) in images. The benchmark contains images paired with text labels, also referred as Noun Phrases (NPs), each annotated exhaustively with masks on all object instances that match the label. SA-Co/Gold comprises 7 subsets, each targeting a different annotation domain: MetaCLIP captioner NPs, SA-1B captioner NPs, Attributes, Crowded Scenes, Wiki-Common1K, Wiki-Food/Drink, Wiki-Sports Equipment. The images are originally from the MetaCLIP and SA-1B datasets.

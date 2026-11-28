@@ -1,3 +1,5 @@
+> このファイルは `src/sam3/scripts/eval/silver/` のREADMEです(元の場所: `src/sam3/scripts/eval/silver/README.md`)。
+
 # SA-Co/Silver benchmark
 
 SA-Co/Silver is a benchmark for promptable concept segmentation (PCS) in images. The benchmark contains images paired with text labels (also referred as Noun Phrases aka NPs), each annotated exhaustively with masks on all object instances that match the label.

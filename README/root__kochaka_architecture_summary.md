@@ -1,3 +1,5 @@
+> このファイルは リポジトリのルート(`piper_ros/`) の文書です(元の場所: `kochaka_architecture_summary.md`)。
+
 # コチャカ アーキテクチャ要約
 
 ## 基本方針

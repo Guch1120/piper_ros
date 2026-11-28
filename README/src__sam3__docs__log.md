@@ -1,9 +1,11 @@
+> このファイルは `src/sam3/docs/` の文書です(元の場所: `src/sam3/docs/log.md`)。
+
 # 実行ログ
 
 ## 2026-03-17 自律運用文書の整備と初回ループ開始
 - `AGENTS.md` を contributor guide ではなく、自律実行向けのランブックに再構成した。
-- `docs/plan.md` を ExecPlan 形式へ拡張し、目標、マイルストーン、検証戦略、判断履歴を追加した。
-- `docs/improvement.md` に初回ループの改善方針として「まず計測性を入れる」を記載した。
+- `README/src__sam3__docs__plan.md` を ExecPlan 形式へ拡張し、目標、マイルストーン、検証戦略、判断履歴を追加した。
+- `README/src__sam3__docs__improvement.md` に初回ループの改善方針として「まず計測性を入れる」を記載した。
 - `piper-humble-dev` コンテナ内に `/ros2_ws/src/sam3` が存在することを確認した。
 - `run_sam3_groceries.py` に段階別タイマーを追加し、Docker 内で `python3 run_sam3_groceries.py` を実行した。
 - 実測値は `build_model=13.8854s`, `load_image=0.0053s`, `set_image=0.6717s`, `set_text_prompt=0.4193s`, `plot_results=0.2459s`, `save_figure=0.3238s` だった。
@@ -98,7 +100,7 @@
 - `annotated_topic` にセグメントが重ならない原因は、SAM3 が返す `masks` の shape が `(N,1,H,W)` 系でも `sam3_ros/segmenter.py` 側が 2 次元マスクへ正規化せず、そのまま overlay 描画で捨てていたことだった。
 - `sam3_ros/segmenter.py` を修正し、mask を `squeeze()` して 2 次元 bool 配列へ正規化した上で overlay と `/sam3/masks` publish に使うようにした。
 - `sam3_ros/bridge.py` も修正し、`mono8` publish 前に mask を 2 次元 `uint8` に正規化するようにした。
-- `docs/log.md` の 8.95FPS 近辺は ONNX/TensorRT image encoder の参考値だが、`avg_object_count=0.00` で精度崩壊のため採用不可であることを再確認した。
+- `README/src__sam3__docs__log.md` の 8.95FPS 近辺は ONNX/TensorRT image encoder の参考値だが、`avg_object_count=0.00` で精度崩壊のため採用不可であることを再確認した。
 - `run_sam3_groceries.py` と `val2017` ベンチの 5FPS 台は静止画・ウォームアップ後・`set_image + set_text_prompt` 中心の計測であり、ROS 実行時の `cv_bridge` 変換、PIL 化、overlay 合成、mask/boxes/scores publish、callback 待ち時間は含まれていない。
 - 実運用では体感 1FPS 前後だったため、ベンチ値と ROS 実測値に大きな差があることを正式に記録する。少なくとも現時点では「10FPS 達成」とは言えない。
 - `sam3_ros/ros2_node.py` に 30 フレーム平均の runtime profiler を追加し、`convert`, `segment`, `annotated`, `mask`, `boxes`, `scores`, `total` をログ出力できるようにした。

@@ -1,3 +1,5 @@
+> このファイルは `src/sam3/markdown/` のREADMEです(元の場所: `src/sam3/markdown/README_TRAIN.md`)。
+
 # Training
 
 This repository supports finetuning SAM3 models on custom datasets in multi-node setup or local execution. The training script is located at `sam3/train.py` and uses Hydra configuration management to handle complex training setups.

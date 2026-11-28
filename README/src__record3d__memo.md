@@ -1,3 +1,5 @@
+> このファイルは `src/record3d/` の文書です(元の場所: `src/record3d/memo.md`)。
+
 # システムライブラリのインストール
 # libusbmuxd-dev: iOSとの通信に必須
 # usbutils: USBデバッグ用

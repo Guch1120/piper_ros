@@ -75,7 +75,7 @@ MODE 2: bidirectional test mode (sim -> real), OPT-IN, OFF BY DEFAULT
                     `lerobot_robot_piper` leader/follower integration for this exact arm.
 
   Design rationale (why a software bridge, and why these specific gates) is written up
-  in docs/teleop_bridge.md under "設計根拠"; it references AgileX's own CAN-level
+  in README/src__piper__docs__teleop_bridge.md under "設計根拠"; it references AgileX's own CAN-level
   MasterSlaveConfig (physical dual-arm only, not applicable to a simulator), the
   LeRobot Piper integration's per-step clamp pattern, and AgileX's own Quest-3-VR-teleop
   reference architecture ("external controller -> Python bridge -> piper_sdk -> CAN",
@@ -109,7 +109,7 @@ MULTIPLE INSTANCES (multiple sim targets against the SAME real arm)
   catch two instances that both start up with bidirectional_enabled=true already set in
   launch args (see the startup warning below) -- operators remain responsible for never
   enabling bidirectional mode on more than one instance at a time. See
-  docs/teleop_bridge.md "複数インスタンス同時稼働時の安全上の注意" for full detail.
+  README/src__piper__docs__teleop_bridge.md "複数インスタンス同時稼働時の安全上の注意" for full detail.
 """
 import time
 from typing import Dict, List, Optional
@@ -128,7 +128,7 @@ from std_msgs.msg import Bool, String
 # every peer, regardless of which sim target (Cotyaka, standalone-Piper, ...) each
 # instance talks to. It IS still exposed as a parameter so a deployment can rename it
 # if needed, but both launch files ship with the identical default on purpose. See
-# docs/teleop_bridge.md "複数インスタンス同時稼働時の安全上の注意" for the full
+# README/src__piper__docs__teleop_bridge.md "複数インスタンス同時稼働時の安全上の注意" for the full
 # rationale and its known limitation (best-effort, not a hardware interlock).
 DEFAULT_BIDIRECTIONAL_CLAIM_TOPIC: str = '/piper_leader_follower_bridge/coordination/bidirectional_claim'
 BIDIRECTIONAL_CLAIM_PERIOD_S: float = 1.0
@@ -212,7 +212,7 @@ class PiperLeaderFollowerBridge(Node):
                 "bidirectional_enabled=True at startup: this node will forward sim feedback "
                 "to the REAL arm's command topic once enable_flag/heartbeat/clamp conditions "
                 "are met. Double check this is intentional. NOTE: the multi-instance "
-                "bidirectional guard (see docs/teleop_bridge.md) only protects live "
+                "bidirectional guard (see README/src__piper__docs__teleop_bridge.md) only protects live "
                 "set_parameters toggles -- it CANNOT catch two instances both starting up "
                 "with bidirectional_enabled=true already set in their launch args, since "
                 "neither has had time to announce itself yet. Never launch more than one "
@@ -233,7 +233,7 @@ class PiperLeaderFollowerBridge(Node):
         self.sim_target_pub = self.create_publisher(JointState, sim_joint_targets_topic, 10)
         self.real_ctrl_pub = self.create_publisher(JointState, real_joint_ctrl_topic, 10)
         # Cross-instance coordination (see BIDIRECTIONAL_CLAIM_* constants above and
-        # docs/teleop_bridge.md): every instance publishes AND subscribes the same
+        # README/src__piper__docs__teleop_bridge.md): every instance publishes AND subscribes the same
         # claim topic so each can see whether a PEER instance currently has
         # bidirectional mode active, regardless of which sim target it drives.
         self._claim_pub = self.create_publisher(String, bidirectional_claim_topic, 10)
@@ -328,7 +328,7 @@ class PiperLeaderFollowerBridge(Node):
 
     # ------------------------------------------------------------------------------
     # Cross-instance bidirectional-mode coordination (best-effort, NOT a hardware
-    # interlock -- see docs/teleop_bridge.md "複数インスタンス同時稼働時の安全上の
+    # interlock -- see README/src__piper__docs__teleop_bridge.md "複数インスタンス同時稼働時の安全上の
     # 注意"). Only meaningful when more than one piper_leader_follower_bridge
     # instance is running against the SAME real arm (e.g. one per sim target).
     # ------------------------------------------------------------------------------
@@ -468,7 +468,7 @@ class PiperLeaderFollowerBridge(Node):
                             f"within the last {BIDIRECTIONAL_CLAIM_STALE_S:.0f}s on "
                             f"'{self._claim_pub.topic_name}'). Only ONE bridge instance's "
                             f"bidirectional mode may be enabled at a time -- see "
-                            f"docs/teleop_bridge.md. Disable it on '{peer}' first."
+                            f"README/src__piper__docs__teleop_bridge.md. Disable it on '{peer}' first."
                         )
                         return SetParametersResult(
                             successful=False,

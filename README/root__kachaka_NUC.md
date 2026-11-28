@@ -1,3 +1,5 @@
+> このファイルは リポジトリのルート(`piper_ros/`) の文書です(元の場所: `kachaka_NUC.md`)。
+
 # NUC側 作業書 — Robot Core セットアップ再検証
 
 ## 背景
@@ -50,7 +52,7 @@ NUC (`/home/guch1/ssd_yamaguchi/piper_ros`) 上で `scripts/setup_robot_core.sh`
 
 ### 2.2 ビルド対象パッケージの絞り込み(アーキテクチャ整合)
 
-`kochaka_architecture_detailed.md` / `kochaka_architecture_summary.md` の方針
+`README/root__kochaka_architecture_detailed.md` / `README/root__kochaka_architecture_summary.md` の方針
 (「NUC = Robot Core のみ。LLM/意味的PerceptionはAlienware側」)に従い、NUC向けビルドを
 `colcon build --packages-up-to` でRobot Coreに必要な閉包だけに限定した。
 

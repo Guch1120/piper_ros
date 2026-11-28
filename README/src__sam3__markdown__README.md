@@ -1,3 +1,5 @@
+> このファイルは `src/sam3/markdown/` のREADMEです(元の場所: `src/sam3/markdown/README.md`)。
+
 # SAM 3: Segment Anything with Concepts
 
 Meta Superintelligence Labs
@@ -46,7 +48,7 @@ Meng Wang, [Peize Sun](https://peizesun.github.io/),
 [[`Blog`](https://ai.meta.com/blog/segment-anything-model-3/)]
 [[`BibTeX`](#citing-sam-3)]
 
-![SAM 3 architecture](assets/model_diagram.png?raw=true) SAM 3 is a unified foundation model for promptable segmentation in images and videos. It can detect, segment, and track objects using text or visual prompts such as points, boxes, and masks. Compared to its predecessor [SAM 2](https://github.com/facebookresearch/sam2), SAM 3 introduces the ability to exhaustively segment all instances of an open-vocabulary concept specified by a short text phrase or exemplars. Unlike prior work, SAM 3 can handle a vastly larger set of open-vocabulary prompts. It achieves 75-80% of human performance on our new [SA-CO benchmark](https://github.com/facebookresearch/sam3?tab=readme-ov-file#sa-co-dataset) which contains 270K unique concepts, over 50 times more than existing benchmarks.
+![SAM 3 architecture](../src/sam3/assets/model_diagram.png?raw=true) SAM 3 is a unified foundation model for promptable segmentation in images and videos. It can detect, segment, and track objects using text or visual prompts such as points, boxes, and masks. Compared to its predecessor [SAM 2](https://github.com/facebookresearch/sam2), SAM 3 introduces the ability to exhaustively segment all instances of an open-vocabulary concept specified by a short text phrase or exemplars. Unlike prior work, SAM 3 can handle a vastly larger set of open-vocabulary prompts. It achieves 75-80% of human performance on our new [SA-CO benchmark](https://github.com/facebookresearch/sam3?tab=readme-ov-file#sa-co-dataset) which contains 270K unique concepts, over 50 times more than existing benchmarks.
 
 This breakthrough is driven by an innovative data engine that has automatically annotated over 4 million unique concepts, creating the largest high-quality open-vocabulary segmentation dataset to date. In addition, SAM 3 introduces a new model architecture featuring a presence token that improves discrimination between closely related text prompts (e.g., “a player in white” vs. “a player in red”), as well as a decoupled detector–tracker design that minimizes task interference and scales efficiently with data.
 
@@ -111,8 +113,8 @@ docker exec -it sam3-ros2-dev bash
 ```
 
 For detailed instructions, see:
-- [DOCKER_SETUP.md](DOCKER_SETUP.md) - Complete Docker setup guide (日本語)
-- [QUICKSTART_JA.md](QUICKSTART_JA.md) - Quick start guide (日本語)
+- [DOCKER_SETUP.md](src__sam3__markdown__DOCKER_SETUP.md) - Complete Docker setup guide (日本語)
+- [QUICKSTART_JA.md](src__sam3__markdown__QUICKSTART_JA.md) - Quick start guide (日本語)
 
 **Note**: The Docker environment uses Python 3.10 for ROS2 Humble compatibility.
 
@@ -173,18 +175,18 @@ output = response["outputs"]
 The `examples` directory contains notebooks demonstrating how to use SAM3 with
 various types of prompts:
 
-- [`sam3_image_predictor_example.ipynb`](examples/sam3_image_predictor_example.ipynb)
+- [`sam3_image_predictor_example.ipynb`](../src/sam3/examples/sam3_image_predictor_example.ipynb)
   : Demonstrates how to prompt SAM 3 with text and visual box prompts on images.
-- [`sam3_video_predictor_example.ipynb`](examples/sam3_video_predictor_example.ipynb)
+- [`sam3_video_predictor_example.ipynb`](../src/sam3/examples/sam3_video_predictor_example.ipynb)
   : Demonstrates how to prompt SAM 3 with text prompts on videos, and doing
   further interactive refinements with points.
-- [`sam3_image_batched_inference.ipynb`](examples/sam3_image_batched_inference.ipynb)
+- [`sam3_image_batched_inference.ipynb`](../src/sam3/examples/sam3_image_batched_inference.ipynb)
   : Demonstrates how to run batched inference with SAM 3 on images.
-- [`sam3_agent.ipynb`](examples/sam3_agent.ipynb): Demonsterates the use of SAM
+- [`sam3_agent.ipynb`](../src/sam3/examples/sam3_agent.ipynb): Demonsterates the use of SAM
   3 Agent to segment complex text prompt on images.
-- [`saco_gold_silver_vis_example.ipynb`](examples/saco_gold_silver_vis_example.ipynb)
+- [`saco_gold_silver_vis_example.ipynb`](../src/sam3/examples/saco_gold_silver_vis_example.ipynb)
   : Shows a few examples from SA-Co image evaluation set.
-- [`saco_veval_vis_example.ipynb`](examples/saco_veval_vis_example.ipynb) :
+- [`saco_veval_vis_example.ipynb`](../src/sam3/examples/saco_veval_vis_example.ipynb) :
   Shows a few examples from SA-Co video evaluation set.
 
 There are additional notebooks in the examples directory that demonstrate how to
@@ -354,14 +356,14 @@ architecture, supporting video segmentation and interactive refinement.
 
 ## SA-Co Dataset
 
-We release 2 image benchmarks, [SA-Co/Gold](scripts/eval/gold/README.md) and
-[SA-Co/Silver](scripts/eval/silver/README.md), and a video benchmark
-[SA-Co/VEval](scripts/eval/veval/README.md). The datasets contain images (or videos) with annotated noun phrases. Each image/video and noun phrase pair is annotated with instance masks and unique IDs of each object matching the phrase. Phrases that have no matching objects (negative prompts) have no masks, shown in red font in the figure. See the linked READMEs for more details on how to download and run evaluations on the datasets.
+We release 2 image benchmarks, [SA-Co/Gold](src__sam3__scripts__eval__gold__README.md) and
+[SA-Co/Silver](src__sam3__scripts__eval__silver__README.md), and a video benchmark
+[SA-Co/VEval](src__sam3__scripts__eval__veval__README.md). The datasets contain images (or videos) with annotated noun phrases. Each image/video and noun phrase pair is annotated with instance masks and unique IDs of each object matching the phrase. Phrases that have no matching objects (negative prompts) have no masks, shown in red font in the figure. See the linked READMEs for more details on how to download and run evaluations on the datasets.
 
 * HuggingFace host: [SA-Co/Gold](https://huggingface.co/datasets/facebook/SACo-Gold), [SA-Co/Silver](https://huggingface.co/datasets/facebook/SACo-Silver) and [SA-Co/VEval](https://huggingface.co/datasets/facebook/SACo-VEval)
 * Roboflow host: [SA-Co/Gold](https://universe.roboflow.com/sa-co-gold), [SA-Co/Silver](https://universe.roboflow.com/sa-co-silver) and [SA-Co/VEval](https://universe.roboflow.com/sa-co-veval)
 
-![SA-Co dataset](assets/sa_co_dataset.jpg?raw=true)
+![SA-Co dataset](../src/sam3/assets/sa_co_dataset.jpg?raw=true)
 
 ## Development
 
@@ -379,8 +381,8 @@ ufmt format .
 
 ## Contributing
 
-See [contributing](CONTRIBUTING.md) and the
-[code of conduct](CODE_OF_CONDUCT.md).
+See [contributing](src__sam3__markdown__CONTRIBUTING.md) and the
+[code of conduct](src__sam3__markdown__CODE_OF_CONDUCT.md).
 
 ## License
 

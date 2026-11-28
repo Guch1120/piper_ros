@@ -2,7 +2,7 @@
 # -*-coding:utf8-*-
 """Start rosbridge_websocket (+ rosapi) so an external WebSocket client (e.g. the
 web-based MuJoCo sim used for leader/follower teleop, see piper_leader_follower_bridge.py
-and docs/teleop_bridge.md) can talk to this ROS 2 graph over the rosbridge v2 JSON protocol.
+and README/src__piper__docs__teleop_bridge.md) can talk to this ROS 2 graph over the rosbridge v2 JSON protocol.
 
 This launch file only starts the generic rosbridge transport; it does NOT start
 piper_leader_follower_bridge.py (launch that separately, see

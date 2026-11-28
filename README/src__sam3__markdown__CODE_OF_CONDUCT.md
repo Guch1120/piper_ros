@@ -1,3 +1,5 @@
+> このファイルは `src/sam3/markdown/` の文書です(元の場所: `src/sam3/markdown/CODE_OF_CONDUCT.md`)。
+
 # Code of Conduct
 
 ## Our Pledge

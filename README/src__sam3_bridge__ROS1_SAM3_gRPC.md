@@ -1,3 +1,5 @@
+> このファイルは `src/sam3_bridge/` の文書です(元の場所: `src/sam3_bridge/ROS1_SAM3_gRPC.md`)。
+
 # ROS1 × SAM3 gRPC 連携
 
 [! CAUITON]

@@ -1,3 +1,5 @@
+> このファイルは `src/sam3/markdown/` の文書です(元の場所: `src/sam3/markdown/howtodo.md`)。
+
 # SAM3 高速推論の再現手順
 
 ## 前提

@@ -1,3 +1,5 @@
+> このファイルは `src/sam3/docs/` の文書です(元の場所: `src/sam3/docs/architecture_rule.md`)。
+
 # ルールと注意すること
 ## ルール
 1. システムはdockerコンテナ内で実行される．

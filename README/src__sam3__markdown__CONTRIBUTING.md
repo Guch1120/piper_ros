@@ -1,3 +1,5 @@
+> このファイルは `src/sam3/markdown/` の文書です(元の場所: `src/sam3/markdown/CONTRIBUTING.md`)。
+
 # Contributing to sam3
 We want to make contributing to this project as easy and transparent as
 possible.

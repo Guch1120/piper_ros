@@ -1,3 +1,5 @@
+> このファイルは `src/piper/docs/` の文書です(元の場所: `src/piper/docs/teleop_bridge.md`)。
+
 # 実機↔Webシミュレータ テレオペブリッジ (piper_leader_follower_bridge)
 
 実物のPiperアーム（リーダー）の関節状態を、rosbridge経由でWeb版MuJoCoシミュレータ

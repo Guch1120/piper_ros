@@ -1,3 +1,5 @@
+> このファイルは `src/sam3/scripts/eval/veval/` のREADMEです(元の場所: `src/sam3/scripts/eval/veval/README.md`)。
+
 # SA-Co/VEval Dataset
 **License** each domain has its own License
 * SA-Co/VEval - SA-V: CC-BY-NC 4.0

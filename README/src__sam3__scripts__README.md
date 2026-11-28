@@ -1,3 +1,5 @@
+> このファイルは `src/sam3/scripts/` のREADMEです(元の場所: `src/sam3/scripts/README.md`)。
+
 # 実行手順
 1.  引数でカメラ座標と世界座標を設定しておく
 ```bash

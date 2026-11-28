@@ -1,5 +1,7 @@
+> このファイルは `src/sam3/docs/` の文書です(元の場所: `src/sam3/docs/PLANS.md`)。
+
 # ExecPlan ガイド
-このファイルは，`docs/plan.md` を ExecPlan として運用するための補助ルールです．
+このファイルは，`README/src__sam3__docs__plan.md` を ExecPlan として運用するための補助ルールです．
 
 ## 目的
 - 複雑な作業を self-contained な計画書として維持すること
@@ -7,13 +9,13 @@
 - 実装しながら得た知見を計画へ反映し，次の意思決定を容易にすること
 
 ## 基本原則
-- `docs/plan.md` は静的な設計書ではなく living document として扱う．
+- `README/src__sam3__docs__plan.md` は静的な設計書ではなく living document として扱う．
 - 実装前の想定と，実装後に判明した事実を同じ文脈で読めるようにする．
-- コード変更，実験結果，失敗，方針変更は必要に応じて `docs/plan.md` に反映する．
-- `docs/log.md` は時系列の詳細記録，`docs/plan.md` は現在の正規状態と次の打ち手を示す要約として使い分ける．
+- コード変更，実験結果，失敗，方針変更は必要に応じて `README/src__sam3__docs__plan.md` に反映する．
+- `README/src__sam3__docs__log.md` は時系列の詳細記録，`README/src__sam3__docs__plan.md` は現在の正規状態と次の打ち手を示す要約として使い分ける．
 
 ## 推奨セクション
-`docs/plan.md` には少なくとも次の情報を持たせる．
+`README/src__sam3__docs__plan.md` には少なくとも次の情報を持たせる．
 
 1. Purpose / Big Picture
 2. Current Findings
@@ -42,11 +44,11 @@
 
 ## 書かなくてよいこと
 - 一時的で価値の低い試行錯誤の細部
-- すでに `docs/log.md` にだけ残せば十分な逐次ログ
+- すでに `README/src__sam3__docs__log.md` にだけ残せば十分な逐次ログ
 - 読み手の意思決定に影響しないノイズ
 
 ## 完了条件
-`docs/plan.md` を読めば，少なくとも次が分かる状態を目指す．
+`README/src__sam3__docs__plan.md` を読めば，少なくとも次が分かる状態を目指す．
 
 - 何を達成したいか
 - 何が分かっていて，何が分かっていないか

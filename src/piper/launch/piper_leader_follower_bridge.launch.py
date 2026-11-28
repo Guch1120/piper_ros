@@ -11,7 +11,7 @@ One-directional (real -> sim) is always active while this node runs. Bidirection
 (sim -> real) test mode defaults OFF and must be explicitly enabled -- either here via
 the `bidirectional_enabled` launch argument, or later at runtime via the standard
 `set_parameters` service (what the web GUI's checkbox calls through rosbridge). See
-docs/teleop_bridge.md for the full safety rationale and topic contract.
+README/src__piper__docs__teleop_bridge.md for the full safety rationale and topic contract.
 """
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
@@ -81,7 +81,7 @@ def generate_launch_description():
         default_value='/piper_leader_follower_bridge/coordination/bidirectional_claim',
         description='Cross-instance coordination topic used ONLY to best-effort detect '
                      'whether another piper_leader_follower_bridge instance already has '
-                     'bidirectional mode enabled (see docs/teleop_bridge.md). Leave this '
+                     'bidirectional mode enabled (see README/src__piper__docs__teleop_bridge.md). Leave this '
                      'at its default so it matches every other instance targeting the '
                      'SAME real arm -- do NOT override it per sim target.'
     )

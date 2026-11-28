@@ -10,7 +10,7 @@ node name and the sim-side topic names differ (via launch arguments / parameters
 source-code duplication). Both read from the SAME real /joint_states; one-directional
 mode is safe to fan out to both. See the module docstring in
 piper/piper_leader_follower_bridge.py ("MULTIPLE INSTANCES") and
-docs/teleop_bridge.md ("複数インスタンス同時稼働時の安全上の注意") for the full
+README/src__piper__docs__teleop_bridge.md ("複数インスタンス同時稼働時の安全上の注意") for the full
 multi-instance contract, in particular:
 
   - The node name changes from `piper_leader_follower_bridge` (default instance) to
@@ -59,7 +59,7 @@ def generate_launch_description():
                      'to the real arm\'s joint_ctrl_single command topic, subject to the '
                      'enable_flag / heartbeat / per-step-clamp safety gates. OFF by default. '
                      'DANGEROUS if also enabled on another bridge instance -- see the module '
-                     'docstring above and docs/teleop_bridge.md before setting this true, '
+                     'docstring above and README/src__piper__docs__teleop_bridge.md before setting this true, '
                      'here or on the default-name instance, at the same time as the other.'
     )
     heartbeat_timeout_ms_arg = DeclareLaunchArgument(
@@ -116,7 +116,7 @@ def generate_launch_description():
         default_value='/piper_leader_follower_bridge/coordination/bidirectional_claim',
         description='Cross-instance coordination topic used ONLY to best-effort detect '
                      'whether another piper_leader_follower_bridge instance already has '
-                     'bidirectional mode enabled (see docs/teleop_bridge.md). MUST match the '
+                     'bidirectional mode enabled (see README/src__piper__docs__teleop_bridge.md). MUST match the '
                      'default-name instance\'s value (left at the shared default here) for the '
                      'guard to see it -- do NOT override this per sim target.'
     )

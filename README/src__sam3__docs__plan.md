@@ -1,3 +1,5 @@
+> このファイルは `src/sam3/docs/` の文書です(元の場所: `src/sam3/docs/plan.md`)。
+
 # 目的と全体像
 - SAM3 はテキストプロンプトで対象物を指示でき、検出精度も高い。一方で現状は 1FPS 未満であり、実運用には遅い。
 - 主目標は `run_sam3_groceries.py` 相当の処理を 5FPS へ近づけること。
@@ -7,7 +9,7 @@
 
 ### 確認済みの事実
 - 自律実行ルールは `docs/AGENT.md` にあり、複雑な作業では ExecPlan 運用が必須である。
-- Docker 実行の不変条件は `docs/architecture_rule.md` にあり、作業コンテナは `piper-humble-dev`、コンテナ内ワークスペースは `/ros2_ws` である。
+- Docker 実行の不変条件は `README/src__sam3__docs__architecture_rule.md` にあり、作業コンテナは `piper-humble-dev`、コンテナ内ワークスペースは `/ros2_ws` である。
 - `run_sam3_groceries.py` は単発推論スクリプトで、モデル構築、画像読み込み、`set_image`、`set_text_prompt`、可視化保存を 1 回ずつ順に実行している。
 - 初回計測では `build_model: 13.8854s`、`set_image: 0.6717s`、`set_text_prompt: 0.4193s`、`plot_results: 0.2459s`、`save_figure: 0.3238s` だった。
 - 可視化を除いた `set_image + set_text_prompt` の概算は約 `0.92FPS` で、目標の 5FPS には遠い。
@@ -62,11 +64,11 @@
 1. ベースライン計測
 完了条件: Docker 内で現行スクリプトを再現実行し、モデル初期化、前処理、推論、可視化の時間内訳を取得する。
 2. ボトルネック切り分け
-完了条件: 5FPS 達成を阻害する主因を 1 つ以上特定し、改善仮説を `docs/improvement.md` に落とす。
+完了条件: 5FPS 達成を阻害する主因を 1 つ以上特定し、改善仮説を `README/src__sam3__docs__improvement.md` に落とす。
 3. 最小改善の実装
 完了条件: 無関係な設計変更なしで、計測可能な小変更を 1 件実装する。
 4. 再計測と判断
-完了条件: 速度差分と精度影響を比較し、採用・見送りの判断を `docs/log.md` に残す。
+完了条件: 速度差分と精度影響を比較し、採用・見送りの判断を `README/src__sam3__docs__log.md` に残す。
 
 ## 検証戦略
 - まずは `run_sam3_groceries.py` を Docker 内で実行し、段階別計測を入れる前後で挙動を比較する。
@@ -103,7 +105,7 @@
 
 ## 判断履歴
 - 2026-03-17: 最初の改善対象は設計変更ではなく、現行スクリプトの計測性向上に置く。
-- 2026-03-17: Docker 実行先は `docs/architecture_rule.md` に従い `piper-humble-dev` を正とする。
+- 2026-03-17: Docker 実行先は `README/src__sam3__docs__architecture_rule.md` に従い `piper-humble-dev` を正とする。
 - 2026-03-17: 次の改善対象は `set_image` 周辺の定常性能切り分けとし、`inference_mode` 追加は見送る。
 - 2026-03-17: 次の実装候補は `set_image` 内の前処理と画像エンコーダ処理の分離計測とする。
 - 2026-03-17: 次の実装候補は `forward_image` の内部最適化余地を探すことであり、少なくとも前処理削減では不十分と判断した。

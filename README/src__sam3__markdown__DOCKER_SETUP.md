@@ -1,3 +1,5 @@
+> このファイルは `src/sam3/markdown/` の文書です(元の場所: `src/sam3/markdown/DOCKER_SETUP.md`)。
+
 # SAM3 with ROS2 - Docker環境構築ガイド
 
 このガイドでは、SAM3をROS2 Humble環境で使用するためのDocker環境の構築方法を説明します。
@@ -210,7 +212,7 @@ pytest
 
 ## 次のステップ
 
-1. [examples/](examples/)ディレクトリのノートブックを試す
+1. [examples/](../src/sam3/examples)ディレクトリのノートブックを試す
 2. ROS2ノードを作成してSAM3を統合する
 3. カスタムデータセットでSAM3を評価する
 
