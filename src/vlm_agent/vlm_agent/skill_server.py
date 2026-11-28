@@ -77,7 +77,7 @@ class SkillServer(Node):
             'gripper_joint': 'joint7',
             # joint7 = 指の間隔 [m] (piper_macro.xacro: 0..0.099、joint8 は mimic。
             # 実機ドライバは /joint_states の joint7 に実測の開き幅を出す)
-            'gripper_open': 0.07,
+            'gripper_open': 0.099,
             'gripper_close': 0.0,
             'gripper_speed_scale': 0.5,
             'gripper_hold_gap': 0.006,     # close 後の指の間隔がこれより広ければ「何か掴んでいる」
@@ -469,11 +469,17 @@ class SkillServer(Node):
         kx, ky = dw / max(1, info.width or dw), dh / max(1, info.height or dh)
         fx, fy, cx, cy = info.k[0] * kx, info.k[4] * ky, info.k[2] * kx, info.k[5] * ky
         base = str(self.p('base_frame'))
-        try:
-            tf = self.tf_buffer.lookup_transform(base, msg.header.frame_id, rclpy.time.Time(),
-                                                 timeout=rclpy.duration.Duration(seconds=0.5))
-        except Exception as e:  # noqa: BLE001
-            return 'no 3D: no tf %s->%s (%s)' % (base, msg.header.frame_id, type(e).__name__)
+        # カメラは手先に付いている (eye-in-hand) ので、深度画像を撮った時刻の tf を使う
+        tf = None
+        for stamp in (rclpy.time.Time.from_msg(msg.header.stamp), rclpy.time.Time()):
+            try:
+                tf = self.tf_buffer.lookup_transform(base, msg.header.frame_id, stamp,
+                                                     timeout=rclpy.duration.Duration(seconds=0.3))
+                break
+            except Exception as e:  # noqa: BLE001
+                err = e
+        if tf is None:
+            return 'no 3D: no tf %s->%s (%s)' % (base, msg.header.frame_id, type(err).__name__)
         tt, tr = tf.transform.translation, tf.transform.rotation
         missing = 0
         for o in objs:

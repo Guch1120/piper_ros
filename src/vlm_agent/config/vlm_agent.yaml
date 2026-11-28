@@ -7,7 +7,8 @@ vlm_agent:
     image_topic_type: auto
     robot_description: >-
       The robot is a 6-DoF arm with a parallel gripper mounted on a mobile base.
-      The image comes from the robot camera.
+      The camera is mounted on the gripper (wrist camera), so the view moves with the hand;
+      the gripper fingers point roughly in the viewing direction.
     max_steps: 20
     history_len: 6
     max_invalid_replies: 3
@@ -41,7 +42,7 @@ vlm_skill_server:
     cartesian_min_fraction: 0.95
     gripper_group: gripper
     gripper_joint: joint7
-    gripper_open: 0.07               # joint7 = 指の間隔 [m] (MoveIt の xacro で 0..0.099)
+    gripper_open: 0.099              # joint7 = 指の間隔 [m] (piper_macro.xacro と SRDF "open" の上限 0.099)
     gripper_close: 0.0
     gripper_hold_gap: 0.006          # close 後の指の間隔がこれより広ければ「掴んでいる」と返す
     gripper_gap_scale: 1.0           # 指の間隔 = joint7 * scale
@@ -54,7 +55,8 @@ vlm_skill_server:
     approach_max_travel: 0.60
     approach_min_z: -1.0             # 机の高さ (base_link 基準) が分かったら、それより少し上に
     detection_max_age: 120.0
-    # 深度 -> 3D (realsense の align_depth.enable:=true が前提。tf base_link -> カメラ光学フレームが必要)
+    # 深度 -> 3D (realsense の align_depth.enable:=true が前提)。
+    # tf base_link -> camera_color_optical_frame は piper_macro.xacro の D435i (gripper_base に校正済みで取付) が出す
     use_depth: true
     depth_topic: /camera/camera/aligned_depth_to_color/image_raw
     camera_info_topic: /camera/camera/color/camera_info

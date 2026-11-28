@@ -52,7 +52,8 @@ class VlmAgent(Node):
             'image_topic_type': 'auto',        # auto | raw | compressed (ブリッジに渡す)
             'robot_description': (
                 'The robot is a 6-DoF arm with a parallel gripper mounted on a mobile base. '
-                'The image comes from the robot camera.'),
+                'The camera is mounted on the gripper (wrist camera), so the view moves with '
+                'the hand; the gripper fingers point roughly in the viewing direction.'),
             'max_steps': 20,
             'history_len': 6,
             'max_invalid_replies': 3,          # 連続して不正な応答がこの回数続いたら fail

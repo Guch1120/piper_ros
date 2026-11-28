@@ -138,10 +138,11 @@ cd src/vlm_agent && python3 -m pytest test -q
 ## 未検証(実機で要確認)
 
 - move_hand: Piper 実機での Cartesian 経路と、`hand_speed_scale`(軌道時間を 1/scale 倍に引き伸ばす)の速さ
-- gripper: 開閉値 `gripper_open` / `gripper_close`(FlexBE state と同じ 0.07 / 0.0)と、把持判定のしきい値 `gripper_hold_gap`
+- gripper: 開閉値 `gripper_open` / `gripper_close`(0.099 / 0.0。joint7 = 指の間隔で、xacro と SRDF "open" の上限が 0.099)と、把持判定のしきい値 `gripper_hold_gap`
 - home: `home_joints`(既定は SRDF の "zero")が実機で安全な待機姿勢か
-- detect の 3D: tf `base_link` → `camera_color_optical_frame`(カメラの取り付け位置)を誰かが出している必要があります。
-  出ていない場合は、校正値で static_transform_publisher を起動してください
+- detect の 3D: カメラの位置姿勢は `piper_macro.xacro` の D435i(`gripper_base` に校正値で取付、eye-in-hand)から来ます。
+  robot_state_publisher がこの URDF で動いていれば tf `base_link` → `camera_color_optical_frame` が出ます。
+  手先と一緒にカメラも動くので、深度画像の時刻の tf で変換しています(無ければ最新の tf)
 - approach: `tcp_offset`(link6 → 指先、既定 0.1358 m)を実機の指先位置に合わせること。机の高さが分かれば `approach_min_z` も設定する
 - detect: piper 用 object_name_bridge の入力トピックと、`/sam3/object_list` の実データ
 - `robot_description`(VLM に伝えるカメラ位置などの説明): 実機の構成に合わせて書き換えると判断が安定するはず
