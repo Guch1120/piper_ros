@@ -1,0 +1,13 @@
+# 下位層(skill_server)に1つのプリミティブ動作を実行させる。
+# skill: move_hand | gripper | detect | move_base
+# args_json: スキル引数の JSON オブジェクト (例: {"dz": 0.03})
+string skill
+string args_json
+---
+bool success
+# 上位層(VLM)にそのまま渡す短い結果文
+string message
+# 構造化した結果 (detect の検出リスト等) の JSON
+string result_json
+---
+string status

@@ -221,8 +221,6 @@ class IphoneLlmBridge(Node):
             self.images[topic] = (msg, compressed, time.time())
 
     def _latest_jpeg(self, topic: str, wanted_type: str, max_width: int) -> bytes:
-        import cv2
-        import numpy as np
         if not topic:
             raise RuntimeError('画像トピック未指定 (パラメータ image_topic か request の image_topic)')
         self._ensure_image_sub(topic, wanted_type)
@@ -238,26 +236,24 @@ class IphoneLlmBridge(Node):
         msg, compressed, rx = snap
         if self.image_max_age > 0 and time.time() - rx > self.image_max_age:
             raise RuntimeError('画像が古すぎます (%.1fs): %s' % (time.time() - rx, topic))
-        if compressed:
-            img = cv2.imdecode(np.frombuffer(msg.data, np.uint8), cv2.IMREAD_COLOR)
-        else:
-            from cv_bridge import CvBridge
-            img = CvBridge().imgmsg_to_cv2(msg, desired_encoding='bgr8')
-        if img is None:
-            raise RuntimeError('画像のデコードに失敗')
-        h, w = img.shape[:2]
-        if 0 < max_width < w:
-            img = cv2.resize(img, (max_width, int(h * max_width / w)),
-                             interpolation=cv2.INTER_AREA)
-        ok, buf = cv2.imencode('.jpg', img, [int(cv2.IMWRITE_JPEG_QUALITY), self.jpeg_quality])
-        if not ok:
-            raise RuntimeError('JPEG エンコード失敗')
-        return buf.tobytes()
+        # cv2 は使わない: piper-humble-dev の cv2 4.5.4 は pip の numpy 2.x と噛み合わず
+        # cv_bridge の cvtColor / cv2.imencode が失敗する。Pillow で変換する。
+        try:
+            return _to_jpeg(msg, compressed, max_width, self.jpeg_quality)
+        except Exception as e:  # noqa: BLE001
+            raise RuntimeError('画像の変換に失敗: %s' % e) from e
 
     # ---------- 推論 ----------
     def _request_cb(self, msg: String) -> None:
         if not self.busy.acquire(blocking=False):
-            self._publish({'ok': False, 'error': 'busy: 推論実行中のため要求を破棄'}, '')
+            # 要求側が対応付けられるよう id は返す
+            rid = None
+            if msg.data.strip().startswith('{'):
+                try:
+                    rid = json.loads(msg.data).get('id')
+                except (json.JSONDecodeError, AttributeError):
+                    pass
+            self._publish({'ok': False, 'id': rid, 'error': 'busy: 推論実行中のため要求を破棄'}, '')
             return
         try:
             self._handle(msg.data)
@@ -326,6 +322,33 @@ class IphoneLlmBridge(Node):
         if self.forward_proc is not None and self.forward_proc.poll() is None:
             self.forward_proc.terminate()
         super().destroy_node()
+
+
+_PIL_MODES = {
+    'rgb8': ('RGB', 'RGB'), 'bgr8': ('RGB', 'BGR'),
+    'rgba8': ('RGBA', 'RGBA'), 'bgra8': ('RGBA', 'BGRA'),
+    'mono8': ('L', 'L'), '8UC1': ('L', 'L'), '8UC3': ('RGB', 'BGR'),
+}
+
+
+def _to_jpeg(msg, compressed: bool, max_width: int, quality: int) -> bytes:
+    import io
+    from PIL import Image as PILImage
+    if compressed:
+        img = PILImage.open(io.BytesIO(bytes(msg.data)))
+    else:
+        if msg.encoding not in _PIL_MODES:
+            raise ValueError('未対応の encoding: %s' % msg.encoding)
+        mode, raw_mode = _PIL_MODES[msg.encoding]
+        img = PILImage.frombuffer(mode, (msg.width, msg.height), bytes(msg.data), 'raw',
+                                  raw_mode, int(msg.step), 1)
+    img = img.convert('RGB')
+    if 0 < max_width < img.width:
+        img = img.resize((max_width, max(1, round(img.height * max_width / img.width))),
+                         PILImage.BILINEAR)
+    buf = io.BytesIO()
+    img.save(buf, format='JPEG', quality=int(quality))
+    return buf.getvalue()
 
 
 def main(args=None):
