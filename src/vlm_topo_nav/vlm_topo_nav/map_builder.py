@@ -8,9 +8,14 @@
           文字列は VLM へのヒント (空でよい)。
 1 ノードの記録 (どちらも同じ)
   1. /odom の速度がほぼ 0 になるまで待つ (動いている間は撮らない。状態は waiting_stop)
-  2. iPhone の VLM に画像を見せ、場所の名前・説明・目印になる物の名前を答えさせる
-  3. その名前 (+ floor) を SAM3 (/object_name_list) に渡し、/sam3/objects から位置を集める
-  4. 画像を保存し、ノードを追加して直前のノードとつなぎ、graph.json を保存する
+  2. LiDAR (/scan) の形の特徴 (方向ごとの空き・開口部・間引いた距離) を取る
+  3. iPhone の VLM に画像を見せ、場所の名前・説明・目印になる物の名前・表示の文字 (signs) を答えさせる
+  4. その名前 (+ floor) を SAM3 (/object_name_list) に渡し、/sam3/objects から位置を集める
+  5. 画像を保存し、ノードを追加して直前のノードとつなぎ、graph.json を保存する
+再訪 (既存ノードの revisit_radius 以内に来た) のとき (revisit_observe)
+  止まるのを待って、LiDAR の特徴を取り、そのノードの目印を SAM3 で探し直す (VLM は使わない)。
+  目印ごとに「見えた / 見えなかった」回数を数え、ノードの visits に残す。
+  止まらずにノードから離れたら見直しは飛ばす (つなぐだけ)。
 
 入力:  /odom (nav_msgs/Odometry), カメラ画像, /sam3/objects (String JSON), /sam3/object_list
        /vlm_topo_nav/capture (std_msgs/String)  手動記録 (中身はヒント)
@@ -36,12 +41,12 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sam3_bridge.msg import Sam3ObjectArray, StringArray
-from sensor_msgs.msg import CompressedImage, Image
+from sensor_msgs.msg import CompressedImage, Image, LaserScan
 from std_msgs.msg import Bool, String
 from visualization_msgs.msg import Marker, MarkerArray
 
 from vlm_agent.imageutil import to_jpeg
-from vlm_topo_nav import labeling
+from vlm_topo_nav import labeling, scanfeat
 from vlm_topo_nav.graph import (Landmark, Pose2D, StillDetector, TopoGraph, capture_decision,
                                 odom_position, yaw_from_quat)
 
@@ -83,6 +88,16 @@ class MapBuilder(Node):
             # 位置の基準 (sam3_bridge_node の world_frame、アームの base_link) の、Kobuki
             # (odom の子フレーム) から見た [x, y, yaw]。base_footprint -> base_link の tf が無いので与える
             'arm_base_offset': [0.0, 0.0, 0.0],
+            # LiDAR (URG)
+            'scan_topic': '/scan',
+            'scan_yaw_offset': 0.0,            # [rad] LiDAR の 0° がロボットの前から回っている角度 (左 +)
+            'scan_max_age': 1.0,               # [s] これより古い scan は使わない
+            'scan_step_deg': 2.0,              # 生の距離を残す間隔
+            'scan_open_depth': 2.0,            # [m] これより遠くまで抜けている所を開口部とみなす
+            'scan_open_min_width': 0.6,        # [m] 開口部とみなす最小の幅
+            # 再訪したときに止まって目印を探し直す
+            'revisit_observe': True,
+            'revisit_leave_margin': 0.4,       # [m] 止まる前に revisit_radius + これだけ離れたら見直さない
         }
         for k, v in defaults.items():
             self.declare_parameter(k, v)
@@ -123,6 +138,7 @@ class MapBuilder(Node):
         self.det_frames = None         # 収集中なら [(monotonic, objs)]
         self.det_size = (0, 0)
         self.image = None
+        self.scan = None               # (LaserScan, monotonic)
 
         self.create_subscription(Odometry, str(self.p('odom_topic')), self._on_odom, 20,
                                  callback_group=self.cb)
@@ -136,6 +152,8 @@ class MapBuilder(Node):
                                  callback_group=self.cb)
         self.create_subscription(Bool, '/vlm_topo_nav/auto', self._on_auto, 10,
                                  callback_group=self.cb)
+        self.create_subscription(LaserScan, str(self.p('scan_topic')), self._on_scan,
+                                 qos_profile_sensor_data, callback_group=self.cb)
         topic = str(self.p('image_topic'))
         compressed = (str(self.p('image_topic_type')) == 'compressed' or
                       (str(self.p('image_topic_type')) == 'auto' and
@@ -178,6 +196,10 @@ class MapBuilder(Node):
                     changed = True
                 else:
                     changed = False
+                if bool(self.p('revisit_observe')):
+                    self.busy = True
+                    self.requests.put({'trigger': 'revisit', 'hint': '', 'node': nid,
+                                       'prev': prev})
             else:
                 self.busy = True
                 self.requests.put({'trigger': 'distance', 'hint': ''})
@@ -186,7 +208,8 @@ class MapBuilder(Node):
             self.get_logger().info('revisit node %d (from %s)' % (nid, prev))
             if changed:
                 self._save()
-            self._status('revisit', node=nid)
+            if not bool(self.p('revisit_observe')):
+                self._status('revisit', node=nid, connected_from=prev)
 
     def _on_capture(self, msg):
         with self.lock:
@@ -198,6 +221,21 @@ class MapBuilder(Node):
             self.auto = bool(msg.data)
         self.get_logger().info('auto_capture = %s' % self.auto)
         self._status('ready')
+
+    def _on_scan(self, msg):
+        self.scan = (msg, time.monotonic())
+
+    def _scan_features(self):
+        """止まっている今の LiDAR の特徴。scan が無い・古いときは None。"""
+        sc = self.scan
+        if sc is None or time.monotonic() - sc[1] > float(self.p('scan_max_age')):
+            return None
+        m = sc[0]
+        return scanfeat.scan_summary(
+            list(m.ranges), m.angle_min, m.angle_increment, m.range_min, m.range_max,
+            yaw_offset=float(self.p('scan_yaw_offset')), step_deg=float(self.p('scan_step_deg')),
+            open_depth=float(self.p('scan_open_depth')),
+            open_min_width=float(self.p('scan_open_min_width')))
 
     def _on_image(self, msg, compressed):
         self.image = (msg, compressed)
@@ -239,7 +277,10 @@ class MapBuilder(Node):
                 if nxt['trigger'] == 'manual':
                     req = nxt
             try:
-                self._capture(req['trigger'], req['hint'])
+                if req['trigger'] == 'revisit':
+                    self._observe_revisit(req['node'], req.get('prev'))
+                else:
+                    self._capture(req['trigger'], req['hint'])
             except Exception as e:  # noqa: BLE001
                 self.get_logger().error('capture failed: %s: %s' % (type(e).__name__, e))
                 self._status('error', reason='%s: %s' % (type(e).__name__, e))
@@ -271,15 +312,19 @@ class MapBuilder(Node):
                     prev, self.current, self.last_pose = self.current, nid, pose
                     if prev is not None:
                         self.graph.connect(prev, nid)
-                self._save()
-                self._status('revisit', node=nid)
+                if bool(self.p('revisit_observe')):
+                    self._observe_revisit(nid, prev, already_still=True)
+                else:
+                    self._save()
+                    self._status('revisit', node=nid, connected_from=prev)
                 return
         nid = (max(self.graph.nodes) + 1) if self.graph.nodes else 0
+        scan = self._scan_features()
         # 2. 画像を保存
         image_rel = self._save_image(nid)
         # 3. VLM にラベルを付けさせる
         self._status('labeling', trigger=trigger, node=nid)
-        place, desc, names, reply, err = self._label(hint)
+        place, desc, names, signs, reply, err = self._label(hint)
         # 4. SAM3 で位置を確かめる
         prompts = list(names)
         floor = labeling.normalize_name(str(self.p('floor_prompt')))
@@ -311,7 +356,7 @@ class MapBuilder(Node):
         with self.lock:
             node = self.graph.add_node(pose, trigger=trigger, place=place, description=desc,
                                        landmarks=landmarks, not_found=missing, floor_ratio=fr,
-                                       image=image_rel, vlm_reply=reply)
+                                       image=image_rel, vlm_reply=reply, signs=signs, scan=scan)
             prev = self.current
             if prev is not None:
                 self.graph.connect(prev, node.id)
@@ -320,11 +365,57 @@ class MapBuilder(Node):
         summary = ', '.join('%s%s' % (lm.name, '' if lm.pos_odom else '(no 3D)')
                             for lm in landmarks) or '-'
         self.get_logger().info(
-            'node %d [%s] at (%.2f, %.2f, %.0f deg): place="%s" landmarks=%s not_found=%s floor=%s'
+            'node %d [%s] at (%.2f, %.2f, %.0f deg): place="%s" landmarks=%s not_found=%s floor=%s '
+            'signs=%s scan=%s'
             % (node.id, trigger, pose.x, pose.y, math.degrees(pose.yaw), place, summary,
-               missing or '-', fr))
+               missing or '-', fr, signs or '-', _scan_text(scan)))
         self._status('saved', node=node.id, place=place, landmarks=[lm.name for lm in landmarks],
-                     not_found=missing, floor_ratio=fr, connected_to=prev)
+                     not_found=missing, floor_ratio=fr, connected_to=prev, signs=signs,
+                     scan=_scan_text(scan))
+
+    def _observe_revisit(self, nid, prev, already_still=False):
+        """既存ノード nid に戻ってきた: 止まったら LiDAR を取り、目印を SAM3 で探し直す。"""
+        node = self.graph.nodes.get(nid)
+        if node is None:
+            return
+        leave = float(self.p('revisit_radius')) + float(self.p('revisit_leave_margin'))
+        announced = False
+        while not already_still:
+            with self.lock:
+                still = self.still.is_still(time.monotonic())
+                pose = self.odom[0]
+            if still:
+                break
+            if pose.distance_to(node.pose) > leave:
+                self.get_logger().info('revisit node %d: 止まらずに離れたので見直しは飛ばします' % nid)
+                self._save()
+                self._status('revisit', node=nid, connected_from=prev, skipped=True)
+                return
+            if not announced:
+                self._status('waiting_stop', trigger='revisit', node=nid)
+                announced = True
+            time.sleep(0.05)
+        with self.lock:
+            pose = self.odom[0]
+        scan = self._scan_features()
+        names = [lm.name for lm in node.landmarks]
+        seen, missed = [], []
+        if names:
+            self._status('detecting', node=nid, prompts=names, trigger='revisit')
+            frames, note = self._detect(names)
+            agg = labeling.aggregate_detections(frames, names, float(self.p('detect_min_score')))
+            if frames:   # SAM3 が動いていないときは「見えなかった」と数えない
+                seen = [n for n in names if n in agg]
+                missed = [n for n in names if n not in agg]
+            elif note:
+                self.get_logger().warning('revisit node %d: SAM3: %s' % (nid, note))
+        with self.lock:
+            self.graph.record_visit(nid, pose, seen, missed, scanfeat.compact(scan))
+        self._save()
+        self.get_logger().info('revisit node %d (from %s): seen=%s missed=%s scan=%s'
+                               % (nid, prev, seen or '-', missed or '-', _scan_text(scan)))
+        self._status('revisit', node=nid, connected_from=prev, seen=seen, missed=missed,
+                     scan=_scan_text(scan))
 
     def _save_image(self, nid):
         img = self.image
@@ -341,7 +432,7 @@ class MapBuilder(Node):
         return rel
 
     def _label(self, hint):
-        """戻り値: (place, description, objects, 生の応答, エラー文 or '')"""
+        """戻り値: (place, description, objects, signs, 生の応答, エラー文 or '')"""
         max_obj = int(self.p('max_objects'))
         prompt = labeling.build_label_prompt(max_obj, hint)
         reply, err = '', ''
@@ -352,14 +443,14 @@ class MapBuilder(Node):
                 continue
             reply = resp.get('content', '')
             try:
-                place, desc, names = labeling.parse_label(reply, max_obj)
-                return place, desc, names, reply, ''
+                place, desc, names, signs = labeling.parse_label(reply, max_obj)
+                return place, desc, names, signs, reply, ''
             except labeling.LabelError as e:
                 err = 'invalid reply: %s' % e
                 prompt = labeling.build_label_prompt(max_obj, hint) + \
                     '\nYour previous reply could not be read (%s). Reply with JSON only.' % e
         self.get_logger().warning('VLM labeling failed: %s (reply: %r)' % (err, reply[:200]))
-        return '', '', [], reply, err
+        return '', '', [], [], reply, err
 
     def _ask_vlm(self, prompt):
         with self.lock:
@@ -497,6 +588,16 @@ class MapBuilder(Node):
             kw.update(state=state, auto=self.auto, nodes=len(self.graph.nodes),
                       edges=len(self.graph.edges), current=self.current, map=self.graph_path)
         self.status_pub.publish(String(data=json.dumps(kw, ensure_ascii=False, default=str)))
+
+
+def _scan_text(scan):
+    """ログ・状態表示用の短い要約 (前・左・右の空きと開口部の数)。"""
+    if not scan:
+        return 'none'
+    f = scan.get('free', {})
+    fmt = lambda v: '-' if v is None else '%.1f' % v  # noqa: E731
+    return 'F%s L%s R%s open%d' % (fmt(f.get('front')), fmt(f.get('left')), fmt(f.get('right')),
+                                   len(scan.get('openings') or []))
 
 
 def main(args=None):

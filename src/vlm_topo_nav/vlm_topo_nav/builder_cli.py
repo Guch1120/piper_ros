@@ -11,6 +11,7 @@ import sys
 import threading
 
 import rclpy
+import rclpy.executors
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Bool, String
@@ -58,6 +59,11 @@ class BuilderCli(Node):
         state = st.get('state')
         if state in STOP_STATES:
             text = STOP_STATES[state]
+            if st.get('trigger') == 'revisit':
+                text = {'waiting_stop': '停止してください (node %s の目印を見直します。'
+                                        '止まらずに離れれば飛ばします)' % st.get('node'),
+                        'detecting': '止まったままで: node %s の目印を探し直しています'
+                                     % st.get('node')}.get(state, text)
             if state == 'detecting':
                 text += ' (%s)' % ', '.join(st.get('prompts', []))
             print(banner(RED, '■ ' + text), flush=True)
@@ -67,9 +73,21 @@ class BuilderCli(Node):
                      ', '.join(st.get('landmarks') or []) or '-',
                      ', '.join(st.get('not_found') or []) or '-', st.get('floor_ratio'),
                      st.get('connected_to'), st.get('node'), st.get('nodes')), flush=True)
+            print('         表示の文字: %s  LiDAR: %s'
+                  % (' / '.join(st.get('signs') or []) or '-', st.get('scan')), flush=True)
             print(banner(GREEN, '▶ 動かして大丈夫です'), flush=True)
         elif state == 'revisit':
-            print('[revisit] node %s に戻ってきました (つないで記録)' % st.get('node'), flush=True)
+            if st.get('skipped'):
+                print('[revisit] node %s を通過 (つないだだけ。止まらなかったので見直しなし)'
+                      % st.get('node'), flush=True)
+            elif 'seen' in st:
+                print('[revisit] node %s を見直し: 見えた %s / 見えなかった %s  LiDAR: %s'
+                      % (st.get('node'), ', '.join(st.get('seen') or []) or '-',
+                         ', '.join(st.get('missed') or []) or '-', st.get('scan')), flush=True)
+                print(banner(GREEN, '▶ 動かして大丈夫です'), flush=True)
+            else:
+                print('[revisit] node %s に戻ってきました (つないで記録)' % st.get('node'),
+                      flush=True)
         elif state == 'error':
             print(banner(YELLOW, '! エラー: %s' % st.get('reason')), flush=True)
             print(banner(GREEN, '▶ 動かして大丈夫です (この地点は記録されていません)'), flush=True)
@@ -82,7 +100,10 @@ class BuilderCli(Node):
 def main(args=None):
     rclpy.init(args=args)
     node = BuilderCli()
-    threading.Thread(target=rclpy.spin, args=(node,), daemon=True).start()
+    executor = rclpy.executors.SingleThreadedExecutor()
+    executor.add_node(node)
+    spin = threading.Thread(target=executor.spin, daemon=True)
+    spin.start()
     print(__doc__, flush=True)
     try:
         for line in sys.stdin:
@@ -97,6 +118,9 @@ def main(args=None):
     except KeyboardInterrupt:
         pass
     finally:
+        # spin を止めてからノードを壊す (逆だと C++ 側で terminate する)
+        executor.shutdown()
+        spin.join(timeout=2.0)
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

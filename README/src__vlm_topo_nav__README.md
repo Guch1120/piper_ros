@@ -20,9 +20,17 @@ keyop で Kobuki を走らせながら記録します。
    - 自動: 最後に記録した地点から `node_spacing`(1.0 m)離れたとき。既存のノードから `revisit_radius`(0.6 m)以内なら、新しく作らずにそのノードへつなぐだけにします(同じ場所に戻ってきたとき)。
    - 手動: builder_cli で Enter を押したとき。文章を入れて Enter を押すと、VLM へのヒントになります(例: `lab entrance`)。
 2. **停止を待つ。** `/odom` の速度がほぼ 0 の状態が 0.5 秒続くまで撮りません。builder_cli に「停止待ち」と出て、ベルが鳴ります。
-3. **VLM がラベルを付ける。** 場所の名前・一文の説明・目印になる物(最大 6 個、英語の名詞)を答えます。人・床・壁などは目印から除きます。
-4. **SAM3 で確かめる。** 目印の名前と `floor` を `/object_name_list` に渡し、`/sam3/objects` を 4 フレーム集めます。各目印の 3D 位置(→ odom 上の位置)と、画像に占める床の割合を記録します。見つからなかった名前は `not_found` に残します。
-5. **保存する。** ノードを追加して直前のノードとつなぎ、`graph.json` と画像を保存します。builder_cli に「動かして大丈夫です」と出たら、走らせてかまいません。
+3. **LiDAR の形を取る。** 止まった時点の URG(`/scan`)から、方向ごとの空き(前・左・右・後はロボット幅 0.4 m の帯で一番近い点まで、左前・右前は扇形)、開口部(2 m 以上抜けていて幅 0.6 m 以上の所: 廊下の分かれ道・開いたドアなど)、2° ごとに間引いた距離を記録します。
+4. **VLM がラベルを付ける。** 場所の名前・一文の説明・目印になる物(最大 6 個、英語の名詞)・表示の文字(`signs`: 案内板・部屋の札などの文字をそのまま。読めなければ空)を答えます。人・床・壁などは目印から除きます。
+5. **SAM3 で確かめる。** 目印の名前と `floor` を `/object_name_list` に渡し、`/sam3/objects` を 4 フレーム集めます。各目印の 3D 位置(→ odom 上の位置)と、画像に占める床の割合を記録します。見つからなかった名前は `not_found` に残します。
+6. **保存する。** ノードを追加して直前のノードとつなぎ、`graph.json` と画像を保存します。builder_cli に「動かして大丈夫です」と出たら、走らせてかまいません。
+
+**既存のノードに戻ってきたとき**(`revisit_observe`、既定で有効)
+
+- `revisit_radius` 以内に来ると、builder_cli に「停止してください (node N の目印を見直します)」と出ます(LED とブザーも記録時と同じ)。
+- 止まると、LiDAR の形を取り、そのノードの目印を SAM3 で探し直します(VLM は使わないので数秒)。目印ごとの「見えた回数 `seen` / 見えなかった回数 `missed`」を数え、ノードの `visits` に残します。自己位置推定で「当てになる目印」を選ぶためのものです。
+- 止まらずに `revisit_radius + revisit_leave_margin`(1.0 m)より離れれば、見直しは飛ばします(つなぐだけ)。
+- SAM3 から結果が来なかったときは、「見えなかった」とは数えません。
 
 1 地点の記録には 10〜20 秒かかります(VLM 5 秒前後 + SAM3 数秒)。その間は止めておいてください。
 
@@ -116,16 +124,26 @@ ros2 run vlm_topo_nav builder_cli
 ## 地図ファイル(`graph.json`)
 
 ```json
-{"version": 1, "frame": "odom",
+{"version": 2, "frame": "odom",
  "nodes": [{"id": 0, "pose": {"x": 0.0, "y": 0.0, "yaw": 0.0}, "trigger": "manual",
             "place": "hallway", "description": "...",
             "landmarks": [{"name": "door", "score": 0.8, "pos_robot": [1.5, 0.0, 0.4],
-                           "pos_odom": [1.5, 0.0], "centroid_px": [320, 240], "count": 1}],
+                           "pos_odom": [1.5, 0.0], "centroid_px": [320, 240], "count": 1,
+                           "seen": 2, "missed": 0}],
             "not_found": ["shelf"], "floor_ratio": 0.49, "image": "images/node_000.jpg",
-            "vlm_reply": "..."}],
+            "vlm_reply": "...", "signs": ["B101"],
+            "scan": {"free": {"front": 6.0, "left": 4.0, "right": 1.0, "back": null,
+                              "front_left": 1.2, "front_right": 1.2},
+                     "openings": [{"bearing_deg": 90.0, "span_deg": 60.0, "width_m": 2.1, "depth_m": 4.0}],
+                     "ranges": {"angle_min_deg": -120.0, "step_deg": 2.0, "range_max": 30.0,
+                                "values": [1.15, 1.13, "..."]}},
+            "visits": [{"stamp": 1795900000.0, "pose": [0.1, 0.0, 0.0], "seen": ["door"],
+                        "missed": ["shelf"], "scan": {"free": {}, "openings": []}}]}],
  "edges": [{"a": 0, "b": 1, "distance": 1.2, "count": 2}]}
 ```
 
+- version 1 の地図もそのまま読めます(増えた項目は空・既定値になります)。
+- `scan.free` の `null` は、その方向が LiDAR の視野の外(URG は前方 240° なので後ろは `null`)という意味です。
 - `pos_robot` は、SAM3 ブリッジの `world_frame`(アームの `base_link`)を基準にした位置です。
 - `pos_odom` は、それを odom 上の位置に直したものです。Kobuki とアームの base_link の位置関係を表す tf がまだ無いため、パラメータ `arm_base_offset`(`[x, y, yaw]`、既定は 0)で与えます。実測して合わせてください。
 
@@ -140,6 +158,9 @@ ros2 run vlm_topo_nav builder_cli
 | `detect_frames` / `detect_timeout` | 4 / 15.0 | SAM3 の結果を集めるフレーム数と、待つ時間の上限 |
 | `detect_min_score` | 0.3 | これより低いスコアの検出は捨てる |
 | `arm_base_offset` | `[0, 0, 0]` | Kobuki から見たアームの base_link の位置 |
+| `scan_topic` / `scan_yaw_offset` | `/scan` / 0.0 | URG のトピックと、取り付けの向き [rad](逆向きなら 3.1416) |
+| `scan_open_depth` / `scan_open_min_width` | 2.0 / 0.6 | 開口部とみなす奥行きと幅 [m] |
+| `revisit_observe` / `revisit_leave_margin` | true / 0.4 | 再訪したときに止まって目印を見直すか / 止まらずに離れたとみなす余裕 [m] |
 
 ## 確認済み(2026-11-29、NUC、隔離ドメイン 77)
 
@@ -153,6 +174,22 @@ ros2 run vlm_topo_nav builder_cli
 - **本物の RealSense・iPhone VLM・SAM3 CPU サーバでの手動記録**(odom だけ偽物で停止状態)。
   - 1 地点の記録が最後まで通りました(撮影から保存まで約 7 秒)。
   - ただし深夜で部屋が真っ暗だったため、画像はほぼ黒でした。VLM は「hallway / door」と答えましたが、これは推測です。SAM3 は何も検出しませんでした。**明るい場所でのラベルの質は未確認です。**
+
+## 確認済み(2026-11-29、GPU 機、隔離ドメイン 77、記録項目の追加分)
+
+- 単体テスト 13 本(LiDAR の特徴、表示の文字、再訪の数え方、version 1 の地図の読み込み)。
+- 偽の odom・URG(左右 1 m の廊下、途中まで左に開口部)・VLM・SAM3 での通しテスト。台本は「手動記録 → 1.2 m 前進して停止 → 0.1 m まで戻って停止 → 止まらずに 2.6 m まで進んで停止」です。
+  - 各ノードに LiDAR の特徴が入りました(廊下: 左右 1.0 m、開口部のある所: 左 4.0 m と左 90° の開口部)。
+  - 表示の文字(`B101 ロボット研究室`)が保存され、`find_by_name` で引けました。
+  - 戻ってきた node 0 では、止まった後に目印を探し直し、途中でどかした shelf を `missed` と数えました(door は seen 2、shelf は seen 1 / missed 1)。
+  - 止まらずに通過した node 2 は、見直しを飛ばしてつなぐだけにしました。
+- builder_cli が入力の終わり(EOF)で異常終了していたのを直しました(終了の順番)。
+
+**NUC で次に確かめること**(実物の URG・RealSense・iPhone)
+
+- `/scan` の向き: builder_cli の `LiDAR: F.. L.. R..` が実際の前・左・右の空きと合っているか。逆なら `scan_yaw_offset: 3.1416`。
+- 表示の文字: 案内板や部屋の札が写る場所で、VLM が文字を読めるか(読めないときに作り話をしないか)。
+- 再訪の見直し: 止まって見直す手間が、地図作りの邪魔にならないか(邪魔なら `revisit_observe: false`)。
 
 ## 未実装・今後
 

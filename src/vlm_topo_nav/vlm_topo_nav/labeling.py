@@ -19,8 +19,11 @@ def build_label_prompt(max_objects: int, hint: str = '') -> str:
         '"description": "<one short sentence>", '
         f'"objects": ["<up to {max_objects} distinct objects that are clearly visible and do not move, '
         'useful as landmarks, each a short English noun such as door, fridge, desk, shelf, '
-        'vending machine>"]}',
+        'vending machine>"], '
+        '"signs": ["<text written on visible signs, door plates or labels, copied exactly as '
+        'written in any language; [] if there is none or it is unreadable>"]}',
         'Do not list people, the floor, walls, the ceiling or the robot itself.',
+        'Do not guess sign text you cannot read.',
     ]
     if hint:
         lines.append('Hint from the operator: ' + hint.strip())
@@ -75,9 +78,12 @@ def normalize_name(name: str) -> str:
     return n
 
 
-def parse_label(text: str, max_objects: int,
-                ignore: Tuple[str, ...] = DEFAULT_IGNORE) -> Tuple[str, str, List[str]]:
-    """VLM の応答 -> (place, description, objects)。objects は正規化・重複除去・除外済み。"""
+def parse_label(text: str, max_objects: int, ignore: Tuple[str, ...] = DEFAULT_IGNORE,
+                max_signs: int = 5) -> Tuple[str, str, List[str], List[str]]:
+    """VLM の応答 -> (place, description, objects, signs)。
+
+    objects は正規化・重複除去・除外済み。signs は表示の文字をそのまま (前後の空白だけ除く)。
+    """
     obj = extract_json_object(text)
     place = str(obj.get('place', '') or '').strip()[:60]
     desc = str(obj.get('description', '') or '').strip()[:200]
@@ -96,7 +102,30 @@ def parse_label(text: str, max_objects: int,
             break
     if not place and not names:
         raise LabelError('reply has neither "place" nor "objects"')
-    return place, desc, names
+    return place, desc, names, parse_signs(obj.get('signs'), max_signs)
+
+
+# 「読めない」「無し」を表す答え。VLM が [] の代わりに書くことがある
+_NO_SIGN = {'', 'none', 'n/a', 'na', 'no', 'null', 'unreadable', 'unknown', '-', 'no sign',
+            'no signs', 'no text'}
+
+
+def parse_signs(raw, max_signs: int = 5) -> List[str]:
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return []
+    out: List[str] = []
+    for r in raw:
+        s = str(r.get('text', '') if isinstance(r, dict) else r).strip()[:60]
+        if s.lower().strip('. ') in _NO_SIGN or s in out:
+            continue
+        out.append(s)
+        if len(out) >= max_signs:
+            break
+    return out
 
 
 def aggregate_detections(frames: List[List[dict]], prompts: List[str],

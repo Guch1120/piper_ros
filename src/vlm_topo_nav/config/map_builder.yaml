@@ -33,3 +33,13 @@ vlm_topo_map_builder:
     # SAM3 の 3D 位置の基準 (アームの base_link) の、Kobuki (base_footprint) から見た [x, y, yaw]。
     # base_footprint -> base_link の tf を作るまでの仮の値。実測して合わせる
     arm_base_offset: [0.0, 0.0, 0.0]
+    # LiDAR (URG): 各ノードと再訪時に、方向ごとの空き・開口部・間引いた距離を記録する
+    scan_topic: /scan
+    scan_yaw_offset: 0.0         # [rad] URG の 0° がロボットの前から回っている角度 (左 +)。逆向きに付けたら 3.1416
+    scan_max_age: 1.0
+    scan_step_deg: 2.0
+    scan_open_depth: 2.0         # [m] これより遠くまで抜けている所を開口部 (分かれ道・ドア) とみなす
+    scan_open_min_width: 0.6     # [m]
+    # 既存ノードに戻ってきたら、止まって目印を SAM3 で探し直す (見えた/見えなかった回数を数える)
+    revisit_observe: true
+    revisit_leave_margin: 0.4    # [m] 止まらずに revisit_radius + これだけ離れたら見直しを飛ばす

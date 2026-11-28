@@ -11,7 +11,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from typing import Dict, List, Optional, Tuple
 
-GRAPH_VERSION = 1
+GRAPH_VERSION = 2   # 2: signs / scan / visits / Landmark.seen・missed を追加 (1 も読める)
 
 
 @dataclass
@@ -38,6 +38,8 @@ class Landmark:
     pos_odom: Optional[List[float]] = None         # odom 基準 [x, y] (m)
     centroid_px: Optional[List[float]] = None      # 画像上の重心 [u, v]
     count: int = 1                                 # 同じ名前で検出された個数
+    seen: int = 1                                  # このノードで見えた回数 (記録時を含む)
+    missed: int = 0                                # 再訪して探したが見えなかった回数
 
 
 @dataclass
@@ -53,6 +55,9 @@ class PlaceNode:
     floor_ratio: Optional[float] = None            # 画像に占める床 (SAM3 の floor) の割合
     image: str = ''                                # 地図フォルダからの相対パス
     vlm_reply: str = ''
+    signs: List[str] = field(default_factory=list)       # VLM が読んだ表示の文字 (そのまま)
+    scan: Optional[dict] = None                    # LiDAR の特徴 (scanfeat.scan_summary)
+    visits: List[dict] = field(default_factory=list)     # 再訪して見直した記録 (record_visit)
 
 
 @dataclass
@@ -89,6 +94,23 @@ class TopoGraph:
                  distance=round(self.nodes[a].pose.distance_to(self.nodes[b].pose), 3))
         self.edges.append(e)
         return e
+
+    def record_visit(self, nid: int, pose: Pose2D, seen: List[str], missed: List[str],
+                     scan: Optional[dict] = None, stamp: Optional[float] = None) -> Optional[dict]:
+        """再訪して目印を探し直した結果を残し、目印ごとの見えた/見えなかった回数を数える。"""
+        node = self.nodes.get(nid)
+        if node is None:
+            return None
+        for lm in node.landmarks:
+            if lm.name in seen:
+                lm.seen += 1
+            elif lm.name in missed:
+                lm.missed += 1
+        visit = {'stamp': stamp if stamp is not None else time.time(),
+                 'pose': [round(pose.x, 3), round(pose.y, 3), round(pose.yaw, 3)],
+                 'seen': list(seen), 'missed': list(missed), 'scan': scan}
+        node.visits.append(visit)
+        return visit
 
     def edge(self, a: int, b: int) -> Optional[Edge]:
         lo, hi = min(a, b), max(a, b)
@@ -137,7 +159,7 @@ class TopoGraph:
         q = name.strip().lower()
         hits = []
         for n in self.nodes.values():
-            words = [n.place, n.description] + [lm.name for lm in n.landmarks]
+            words = [n.place, n.description] + [lm.name for lm in n.landmarks] + list(n.signs)
             if any(q and q in w.lower() for w in words):
                 hits.append(n.id)
         return hits
