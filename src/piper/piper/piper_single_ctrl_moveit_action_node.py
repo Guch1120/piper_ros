@@ -51,6 +51,9 @@ class PiperRosNode(Node):
         self.active_trajectory = None
         self.start_time = None
         self.trajectory_lock = threading.Lock()
+        self.goal_reserved = False
+        self.hold_required = False
+        self.arm_feedback = None
         self.all_joint_names = ['joint1', 'joint2', 'joint3', 'joint4', 'joint5', 'joint6', 'joint7']
         # Current joint positions target (for interpolation starting point)
         self.current_joint_targets = [0.0] * 7
@@ -60,6 +63,7 @@ class PiperRosNode(Node):
         self.joint_feedback_pub = self.create_publisher(JointState, 'joint_states_feedback', 1)
         self.joint_ctrl_pub = self.create_publisher(JointState, 'joint_ctrl', 1)
         self.arm_status_pub = self.create_publisher(PiperStatusMsg, 'arm_status', 1)
+        self.driver_enabled_pub = self.create_publisher(Bool, '/piper/driver_enabled', 1)
         self.end_pose_pub = self.create_publisher(Pose, 'end_pose', 1)
         self.end_pose_stamped_pub = self.create_publisher(PoseStamped, 'end_pose_stamped', 1)
         
@@ -122,62 +126,93 @@ class PiperRosNode(Node):
 
     # --- Action Server Callbacks ---
     def goal_callback(self, goal_request):
-        self.get_logger().info('Received new action goal')
-        return GoalResponse.ACCEPT
+        trajectory = goal_request.trajectory
+        names = set(trajectory.joint_names)
+        with self.trajectory_lock:
+            if (self.goal_reserved or not self.GetEnableFlag()
+                    or names not in (set(self.all_joint_names[:6]), {'joint7'})
+                    or ('joint7' in names and not self.gripper_exist)
+                    or len(names) != len(trajectory.joint_names)
+                    or not trajectory.points
+                    or any(len(point.positions) != len(names)
+                           or not all(math.isfinite(value) for value in point.positions)
+                           for point in trajectory.points)
+                    or self.arm_feedback is None
+                    or time.monotonic() - self.arm_feedback[0] >= 0.5):
+                return GoalResponse.REJECT
+            self.goal_reserved = True
+            return GoalResponse.ACCEPT
 
     def cancel_callback(self, goal_handle):
-        self.get_logger().info('Received cancel request')
+        with self.trajectory_lock:
+            self.active_trajectory = None
+            self.hold_required = True
         return CancelResponse.ACCEPT
 
+    def hold_measured_position(self, names):
+        if (not self.GetEnableFlag() or self.arm_feedback is None
+                or time.monotonic() - self.arm_feedback[0] >= 0.5):
+            return
+        if any(name in self.all_joint_names[:6] for name in names):
+            # SDK の実測値は CAN 指令と同じ 0.001 度単位。
+            joints = self.piper.GetArmJointMsgs().joint_state
+            self.piper.JointCtrl(joints.joint_1, joints.joint_2, joints.joint_3,
+                                 joints.joint_4, joints.joint_5, joints.joint_6)
+        if self.gripper_exist and 'joint7' in names:
+            gripper = self.piper.GetArmGripperMsgs().gripper_state
+            self.piper.GripperCtrl(abs(gripper.grippers_angle), 1000, 0x01, 0)
+
     def execute_callback(self, goal_handle):
-        self.get_logger().info('Executing trajectory...')
-        
+        trajectory = goal_handle.request.trajectory
+        point = trajectory.points[-1].time_from_start
+        duration = point.sec + point.nanosec * 1e-9
+        result = FollowJointTrajectory.Result()
         with self.trajectory_lock:
-            self.active_trajectory = goal_handle.request.trajectory
+            if not self.hold_required:
+                self.active_trajectory = trajectory
             self.start_time = self.get_clock().now()
-        
-        # Wait for completion checking logic
-        last_point_time = (self.active_trajectory.points[-1].time_from_start.sec + 
-                           self.active_trajectory.points[-1].time_from_start.nanosec * 1e-9)
-        
-        while rclpy.ok():
-            if goal_handle.is_cancel_requested:
+
+        try:
+            while rclpy.ok():
                 with self.trajectory_lock:
-                    self.active_trajectory = None
-                goal_handle.canceled()
-                self.get_logger().info('Goal Canceled')
-                return FollowJointTrajectory.Result() # TODO: Set error code if needed
-            
-            # Check elapsed time
-            now = self.get_clock().now()
-            # If start_time is reset (new goal overwrote?), we might need to handle, but with lock it should suffice.
-            # Ideally execute_callback blocks until DONE.
-            if self.active_trajectory is None:
-                # Can happen if preempted by another goal or stopped?
-                # But here we rely on one active goal at a time or simple replacement.
-                # If active_trajectory changed (new goal), this loop might be checking the WRONG trajectory if not careful.
-                # But simplicity: let's assume one active action at a time or we just check if "our" goal is done.
-                # However, goal_handle represents THIS execution.
-                pass
-
-            # Simpler wait logic:
-            elapsed = (now - self.start_time).nanoseconds / 1e9
-            if elapsed > last_point_time + 0.1:
-                break
-            
-            time.sleep(0.05)
-        
-        with self.trajectory_lock:
-             self.active_trajectory = None
-
-        goal_handle.succeed()
-        self.get_logger().info('Goal Succeeded')
-        return FollowJointTrajectory.Result()
+                    if self.hold_required or goal_handle.is_cancel_requested:
+                        self.active_trajectory = None
+                        self.hold_measured_position(trajectory.joint_names)
+                        if goal_handle.is_cancel_requested:
+                            goal_handle.canceled()
+                            return result
+                    elif (not self.GetEnableFlag() or self.arm_feedback is None
+                          or time.monotonic() - self.arm_feedback[0] >= 0.5):
+                        goal_handle.abort()
+                        result.error_code = FollowJointTrajectory.Result.PATH_TOLERANCE_VIOLATED
+                        return result
+                    else:
+                        elapsed = (self.get_clock().now() - self.start_time).nanoseconds / 1e9
+                        if elapsed >= duration:
+                            measured = dict(zip(self.all_joint_names, self.joint_states.position))
+                            if all(abs(measured[name] - target) <= (0.004 if name == 'joint7' else 0.03)
+                                   for name, target in zip(trajectory.joint_names,
+                                                           trajectory.points[-1].positions)):
+                                goal_handle.succeed()
+                                return result
+                            if elapsed > duration + 1.0:
+                                self.hold_measured_position(trajectory.joint_names)
+                                goal_handle.abort()
+                                result.error_code = FollowJointTrajectory.Result.GOAL_TOLERANCE_VIOLATED
+                                return result
+                time.sleep(0.01)
+            return result
+        finally:
+            with self.trajectory_lock:
+                self.active_trajectory = None
+                self.goal_reserved = False
+                self.hold_required = False
 
     def trajectory_timer_callback(self):
         """100Hz loop to interpolate and execute trajectory if active"""
         with self.trajectory_lock:
-            if self.active_trajectory is None or self.start_time is None:
+            if (self.active_trajectory is None or self.start_time is None
+                    or self.arm_feedback is None or time.monotonic() - self.arm_feedback[0] >= 0.5):
                 return
 
             if not self.__enable_flag:
@@ -264,9 +299,9 @@ class PiperRosNode(Node):
                 # Also set speed? The bridge didn't set speed explicitly per step, 
                 # but valid speed should be set. Piper seems to use MotionCtrl_2 for speed limit.
                 # Let's set a default high speed limit and let position control handle the trajectory timing.
-                self.piper.MotionCtrl_2(0x01, 0x01, 100) # 100% speed limit
-                
-                self.piper.JointCtrl(val_j1, val_j2, val_j3, val_j4, val_j5, val_j6)
+                if any(name in traj_map for name in self.all_joint_names[:6]):
+                    self.piper.MotionCtrl_2(0x01, 0x01, 100)
+                    self.piper.JointCtrl(val_j1, val_j2, val_j3, val_j4, val_j5, val_j6)
                 
                 # Gripper control if present in trajectory
                 # Usually gripper is 'joint7' or 'gripper' depending on config.
@@ -373,6 +408,7 @@ class PiperRosNode(Node):
         arm_status.communication_status_joint_5 = err.communication_status_joint_5
         arm_status.communication_status_joint_6 = err.communication_status_joint_6
         self.arm_status_pub.publish(arm_status)
+        self.driver_enabled_pub.publish(Bool(data=self.GetEnableFlag()))
 
     def float_to_ros_time(self, t: float) -> Time:
         ros_time = Time()
@@ -381,7 +417,10 @@ class PiperRosNode(Node):
         return ros_time
 
     def PublishArmJointAndGripper(self):
-        new_time = max(self.piper.GetArmJointMsgs().time_stamp, self.piper.GetArmHighSpdInfoMsgs().time_stamp)
+        arm_stamp = self.piper.GetArmJointMsgs().time_stamp
+        if arm_stamp and (self.arm_feedback is None or self.arm_feedback[1] != arm_stamp):
+            self.arm_feedback = (time.monotonic(), arm_stamp)
+        new_time = arm_stamp
         self.joint_states.header.stamp = self.float_to_ros_time(new_time)
         
         joint_0 = (self.piper.GetArmJointMsgs().joint_state.joint_1 / 1000) * 0.017444
