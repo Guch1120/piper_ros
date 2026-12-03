@@ -4,7 +4,7 @@ ROS 1 から ROS 2 へのカスタム FlexBE ステートの変更の多くは�
 
 次の画像は、FlexBE ベースのナビゲーションシステムである [Flexible Navigation](https://github.com/flexbe/flexible_navigation.git) の `TimedTwistState` の ROS 1 版（左）と ROS 2 版（右）を示しています。
 
-![ROS1 vs. ROS2 state implementations](./timed_twist_state_conversion.png)
+![ROS1 vs. ROS2 state implementations](../src/cotyaka_flexbe_behaviors/cotyaka_omega_behaviors/cotyaka_omega_flexbe_states/flexbe_states/timed_twist_state_conversion.png)
 
 ROS 2 版のコンストラクタに見られるように、`TwistStamped` メッセージをパブリッシュするためのパブリッシャを作成するために使用される `ProxyPublisher` は、まず `TimedTwistState` のノードを使用して初期化する必要があります。
 これは、サブスクライバ、アクションクライアント、サービスクライアントをそれぞれ作成するための `ProxySubscriberCached`、`ProxyActionClient`、および `ProxyServiceCaller` でも同様に行われます。

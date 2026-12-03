@@ -24,3 +24,8 @@ debug_data/
 debug_data/
 debug_data/
 debug_data/
+.flexbe/
+logs/
+
+# vlm_topo_nav の地図 (コンテナ内で作られ root 所有になる)
+maps/

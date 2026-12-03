@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>vlm_topo_nav</name>
+  <version>0.1.0</version>
+  <description>Topological navigation with a VLM and SAM3: places are remembered as a graph of nodes labeled by the iPhone VLM and localized by SAM3 (map building first; navigation later).</description>
+  <maintainer email="e1x22089@oit.ac.jp">Guch1120</maintainer>
+  <license>Apache-2.0</license>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>nav_msgs</exec_depend>
+  <exec_depend>visualization_msgs</exec_depend>
+  <exec_depend>sam3_bridge</exec_depend>
+  <exec_depend>iphone_llm</exec_depend>
+  <exec_depend>vlm_agent</exec_depend>
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

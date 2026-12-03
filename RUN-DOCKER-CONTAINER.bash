@@ -23,24 +23,47 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$SCRIPT_DIR"
 cd "$PROJECT_DIR"
 
-DOCKER_COMPOSE_PATH="$PROJECT_DIR/docker/docker-compose.yml"
-DOCKER_CONTAINER_NAME="piper-humble-dev"
+# GPU の有無で docker-compose.yml (+ docker-compose.cpu.yml) を選ぶ -> PIPER_COMPOSE_FILES
+# PIPER_GPU=0 で強制 CPU、PIPER_GPU=1 で強制 GPU
+source "$PROJECT_DIR/docker/scripts/compose-files.bash"
+DOCKER_CONTAINER_NAME="$PIPER_DEV_CONTAINER"   # GPU: piper-humble-dev / CPU: piper-humble-dev-cpu
+DOCKER_SERVICE_NAME="piper-humble-dev"
 TERMINATOR_CONFIG="$PROJECT_DIR/.config/terminator/config"
-TERMINATOR_LAYOUT="piper-arm"
+TERMINATOR_LAYOUT="${TERMINATOR_LAYOUT:-piper-arm}"   # NUC 用ラッパーは piper-arm-nuc を指定
 
 export PIPER_PROJECT_DIR="$PROJECT_DIR"
 
 # Ctrl+C と EXIT の両方で cleanup が二重実行されるのを防ぐ
+# FLEXBE_WATCHER_PID： FLEXBE_WATCHER によって起動されるbashファイルのPIDを保持する
+# FLEXBE_WATCHER： 起動するFlexbe の "view source" ボタンの押下でホスト側のVSCodeで開くためのwatcherスクリプトのパス
 CLEANED_UP=0
+FLEXBE_WATCHER_PID=""
+FLEXBE_WATCHER="$PROJECT_DIR/docker/scripts/watch-flexbe-vscode.bash"
+
+stop_flexbe_watcher() {
+    if [[ -n "$FLEXBE_WATCHER_PID" ]]; then
+        echo "[INFO] FlexBE VS Code watcher を停止します: PID=$FLEXBE_WATCHER_PID"
+        kill "$FLEXBE_WATCHER_PID" 2>/dev/null || true
+        wait "$FLEXBE_WATCHER_PID" 2>/dev/null || true
+        FLEXBE_WATCHER_PID=""
+    fi
+}
 
 cleanup() {
     if [ "$CLEANED_UP" -eq 1 ]; then
         return 0
     fi
     CLEANED_UP=1
+    stop_flexbe_watcher
 
     echo
     echo "[INFO] cleanup: Terminator 終了後の処理を開始します"
+
+    # SAM3 CPU サーバ (NUC, cmd_sam3_cpu_server ペイン) は docker run の別コンテナなので、ここで止める
+    if docker ps --format '{{.Names}}' | grep -qx sam3-cpu-server; then
+        echo "[INFO] sam3-cpu-server を停止します"
+        docker stop sam3-cpu-server >/dev/null 2>&1 || true
+    fi
     echo "[INFO] コンテナは停止しません: $DOCKER_CONTAINER_NAME"
 
     if ! docker ps --format '{{.Names}}' | grep -qx "$DOCKER_CONTAINER_NAME"; then
@@ -104,11 +127,12 @@ echo "[INFO] terminator config: $TERMINATOR_CONFIG"
 
 xhost +local:docker
 
-if docker compose -f "$DOCKER_COMPOSE_PATH" ps "$DOCKER_CONTAINER_NAME" --status running | grep -q "$DOCKER_CONTAINER_NAME"; then
+echo "[INFO] docker mode: $PIPER_COMPOSE_MODE (PIPER_GPU=${PIPER_GPU:-auto})"
+if docker compose "${PIPER_COMPOSE_FILES[@]}" ps "$DOCKER_SERVICE_NAME" --status running | grep -q "$DOCKER_CONTAINER_NAME"; then
     echo "[INFO] $DOCKER_CONTAINER_NAME コンテナは既に起動中"
 else
     echo "[INFO] $DOCKER_CONTAINER_NAME コンテナを起動"
-    docker compose -f "$DOCKER_COMPOSE_PATH" up -d "$DOCKER_CONTAINER_NAME"
+    docker compose "${PIPER_COMPOSE_FILES[@]}" up -d "$DOCKER_SERVICE_NAME"
 fi
 
 if [ ! -f "$TERMINATOR_CONFIG" ]; then
@@ -122,9 +146,23 @@ if [ ! -f "$PIPER_PROJECT_DIR/docker/scripts/exec-in-docker-container.bash" ]; t
     exit 1
 fi
 
+if [ -f "$FLEXBE_WATCHER" ]; then
+    if command -v code >/dev/null 2>&1; then
+        echo "[INFO] FlexBE VS Code watcher をホスト側で起動します"
+        bash "$FLEXBE_WATCHER" "$PROJECT_DIR" &
+        FLEXBE_WATCHER_PID=$!
+    else
+        echo "[WARN] ホスト側の code コマンドが見つかりません。FlexBE VIEW SOURCE 連携は無効です"
+    fi
+else
+    echo "[WARN] FlexBE watcher が見つかりません: $FLEXBE_WATCHER"
+fi
+
 echo "[INFO] ホスト側で Terminator を起動します..."
 echo "[INFO] layout: $TERMINATOR_LAYOUT"
 
-terminator -m -g "$TERMINATOR_CONFIG" -l "$TERMINATOR_LAYOUT"
+# -u: DBus を使わない。既に Terminator が開いている (この RUN スクリプトを Terminator の中から実行した等) と、
+#     DBus 経由で既存インスタンスに渡されてすぐ終了し、-g の設定 (レイアウト) が読まれないため。
+terminator -u -m -g "$TERMINATOR_CONFIG" -l "$TERMINATOR_LAYOUT"
 
 echo "[INFO] Terminator が終了しました"

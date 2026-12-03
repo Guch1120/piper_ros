@@ -1,5 +1,9 @@
 # ベースイメージ: Ubuntu 22.04 + CUDA 12.8.0 (SAM3に合わせて変更)
-FROM nvidia/cuda:12.8.0-cudnn-devel-ubuntu22.04
+# GPU の無い PC では docker-compose.cpu.yml が BASE_IMAGE=ubuntu:22.04 と
+# TORCH_INDEX_URL=.../whl/cpu を渡す (docker/scripts/compose-files.bash が自動選択)。
+ARG BASE_IMAGE=nvidia/cuda:12.8.0-cudnn-devel-ubuntu22.04
+FROM ${BASE_IMAGE}
+ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cu128
 
 # タイムゾーン設定（インタラクティブな質問を回避）と日本語環境
 ENV DEBIAN_FRONTEND=noninteractive
@@ -67,6 +71,14 @@ RUN apt-get update && apt-get install -y \
     ros-humble-robot-state-publisher \
     && rm -rf /var/lib/apt/lists/*
 
+# Webシミュレータ(kotyaka_web_sim)との接続用: rosbridge_server + rosapi（WebSocket 9090）。
+# src/piper_sim/piper_websim の websim_moveit.launch.py が使う。
+# 既存のレイヤーのキャッシュを無効にしないよう、独立したRUNにしている。
+# （MoveIt本体は setup/piper.bash の rosdep install が package.xml の依存から入れる）
+RUN apt-get update && apt-get install -y \
+    ros-humble-rosbridge-suite \
+    && rm -rf /var/lib/apt/lists/*
+
 # Python (pip) の依存関係
 RUN pip3 install \
     python-can \
@@ -75,20 +87,20 @@ RUN pip3 install \
     colcon-common-extensions \
     huggingface_hub
 
-# PyTorch Installation for SAM3 (CUDA 12.8)
-# Using PyTorch 2.9.0 with CUDA 12.8 support
-RUN pip3 install --pre --ignore-installed torch==2.9.0 torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128
+# PyTorch Installation for SAM3 (CUDA 12.8 / CPU 版は TORCH_INDEX_URL で切替)
+# Using PyTorch 2.9.0
+RUN pip3 install --pre --ignore-installed torch==2.9.0 torchvision torchaudio --index-url ${TORCH_INDEX_URL}
 
 #Record3d用インストール
-RUN apt-get update && apt-get install -y \
-    mpg123 \
-    && rm -rf /var/lib/apt/lists/*
-RUN pip3 install \
-    gTTS \
-    lzfse \
-    numpy==1.26.4 \
-    scipy==1.11.4 \
-    opencv-contrib-python==4.8.1.78
+# RUN apt-get update && apt-get install -y \
+#     mpg123 \
+#     && rm -rf /var/lib/apt/lists/*
+# RUN pip3 install \
+#     gTTS \
+#     lzfse \
+#     numpy==1.26.4 \
+#     scipy==1.11.4 \
+#     opencv-contrib-python==4.8.1.78
 
 # ワークスペースの作成
 RUN mkdir -p /ros2_ws/src

@@ -1,0 +1,82 @@
+# 上位層 (VLM 判断ループ) と下位層 (スキル実行) の設定。
+# limits.* は両ノードで同じ値にすること (下位層でも同じ値で再クランプする)。
+vlm_agent:
+  ros__parameters:
+    mode: confirm                # dry_run | confirm | auto
+    image_topic: /camera/camera/color/image_raw
+    image_topic_type: auto
+    robot_description: >-
+      The robot is a 6-DoF arm with a parallel gripper mounted on a mobile base.
+      The camera is mounted on the gripper (wrist camera), so the view moves with the hand;
+      the gripper fingers point roughly in the viewing direction.
+    max_steps: 20
+    history_len: 6
+    max_invalid_replies: 3
+    # VLM の fail (諦め) の扱い。早すぎる fail は「まず周りを見て」と返して続けさせる (全モード)。
+    # confirm モードでは fail も operator_cli で承認を求め、n で却下すると続行する
+    min_steps_before_fail: 5
+    confirm_fail: true
+    settle_sec: 0.7
+    llm_timeout: 120.0
+    llm_max_tokens: 200
+    llm_temperature: 0.1
+    llm_max_width: 640
+    skill_timeout: 90.0
+    confirm_timeout: 0.0
+    limits.hand_translation_m: 0.05
+    limits.hand_rotation_deg: 15.0
+    limits.base_forward_m: 0.30
+    limits.base_turn_deg: 45.0
+    limits.approach_distance_m: 0.15
+    log_dir: /ros2_ws/logs/vlm_agent
+    save_images: true
+
+vlm_skill_server:
+  ros__parameters:
+    limits.hand_translation_m: 0.05
+    limits.hand_rotation_deg: 15.0
+    limits.base_forward_m: 0.30
+    limits.base_turn_deg: 45.0
+    limits.approach_distance_m: 0.15
+    # MoveIt (piper_with_gripper_moveit)
+    arm_group: arm
+    ee_link: link6
+    base_frame: base_link
+    hand_speed_scale: 0.2
+    cartesian_min_fraction: 0.95
+    gripper_group: gripper
+    gripper_joint: joint7
+    gripper_open: 0.099              # joint7 = 指の間隔 [m] (piper_macro.xacro と SRDF "open" の上限 0.099)
+    gripper_close: 0.0
+    gripper_hold_gap: 0.006          # close 後の指の間隔がこれより広ければ「掴んでいる」と返す
+    gripper_gap_scale: 1.0           # 指の間隔 = joint7 * scale
+    joint_states_topic: /joint_states
+    # home スキルの関節角 [rad] (既定は SRDF の "zero")。実機で安全な待機姿勢に合わせて変える
+    # すべて 0 は joint2/joint3 が可動限界の端で、ここからは move_hand / look の直線経路が作れない。
+    # 実機で安全を確認して構えの姿勢 (例: [0.0, 0.8, -0.8, 0.0, 0.5, 0.0]、カメラ 30° 下向き) にする
+    home_joints: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    home_speed_scale: 0.2
+    # approach: link6 から指先まで [m] (既定は指の関節原点 0.1358。実機の指先までを測って合わせる)
+    tcp_offset: 0.1358
+    # look: 手先カメラの光学フレーム。この原点まわりに手先を回して視線だけ変える
+    camera_frame: camera_color_optical_frame
+    approach_max_travel: 0.60
+    approach_min_z: -1.0             # 机の高さ (base_link 基準) が分かったら、それより少し上に
+    detection_max_age: 120.0
+    # 深度 -> 3D (realsense の align_depth.enable:=true が前提)。
+    # tf base_link -> camera_color_optical_frame は piper_macro.xacro の D435i (gripper_base に校正済みで取付) が出す
+    use_depth: true
+    depth_topic: /camera/camera/aligned_depth_to_color/image_raw
+    camera_info_topic: /camera/camera/color/camera_info
+    depth_min: 0.10
+    depth_max: 3.0
+    # SAM3 + YOLOE (sam3_bridge/object_name_bridge.py)
+    object_name_topic: /object_name
+    object_list_topic: /sam3/object_list
+    detect_frames: 3
+    detect_timeout: 10.0
+    # Kobuki (oit_kobuki_ws の kobuki_node。keyop でも同じトピックに割り込める)
+    cmd_vel_topic: /commands/velocity
+    odom_topic: /odom
+    base_linear_speed: 0.10
+    base_angular_speed: 0.40
