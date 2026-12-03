@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>モカのプレゼンス</title>
+<link rel="stylesheet" href="/presence/style.css">
+<main>
+  <section id="stage" aria-label="モカのディスプレイ">
+    <p id="placeholder">表示待ち</p>
+    <img id="image" alt="モカからの画像" hidden>
+    <video id="avatar" autoplay muted loop playsinline hidden></video>
+  </section>
+  <form id="login">
+    <label>接続トークン <input id="token" type="password" required autocomplete="off"></label>
+    <button>接続</button>
+  </form>
+  <footer>
+    <span id="connection" role="status">未接続</span>
+    <button type="button" id="mic" disabled>マイクを有効化</button>
+    <span id="listening" role="status">ミュート中</span>
+    <audio id="speaker" controls></audio>
+  </footer>
+</main>
+<script type="module" src="/presence/app.js"></script>
+</html>

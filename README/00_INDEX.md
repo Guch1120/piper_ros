@@ -17,6 +17,7 @@
 | `docker__scripts__README-flexbe-vscode.md` | `docker/scripts/README-flexbe-vscode.md` |
 | `flexbe_ros2-conversion-best-practices.md` | (全体のメモ・計画。もとから `README/` にあるもの) |
 | `memo.md` | (全体のメモ・計画。もとから `README/` にあるもの) |
+| `moka-gateway.md` | モカ用ゲートウェイの NUC 起動・操作・ブラウザプレゼンス |
 | `old_sam3_howtodo.md` | (全体のメモ・計画。もとから `README/` にあるもの) |
 | `root__README(EN).md` | `README(EN).MD` |
 | `root__README(中国語).md` | `README.MD` |

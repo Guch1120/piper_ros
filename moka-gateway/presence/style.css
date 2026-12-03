@@ -1,0 +1,10 @@
+:root { color-scheme: dark; font: 1rem system-ui, sans-serif; background: #11161f; color: #e9edf5; }
+body { margin: 0; }
+main { min-height: 100dvh; display: grid; grid-template-rows: 1fr auto auto; }
+#stage { min-height: 18rem; display: grid; place-items: center; overflow: hidden; background: #080b10; }
+#stage img, #stage video { width: 100%; max-height: calc(100dvh - 8rem); object-fit: contain; }
+#placeholder { color: #a8b4c6; }
+form, footer { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; padding: .8rem 1rem; }
+form[hidden] { display: none; }
+button, input { font: inherit; border-radius: .4rem; padding: .45rem; }
+audio { height: 2rem; max-width: 100%; }

@@ -27,14 +27,14 @@ def quaternion_product(left, right):
     )
 
 
-def make_goal(path, data, transform=None):
+def make_goal(path, data, transform=None, measured=None):
     goal = MoveGroup.Goal()
     request = goal.request
     request.group_name = 'arm'
     request.allowed_planning_time = 3.0
     request.num_planning_attempts = 1
-    request.max_velocity_scaling_factor = 0.15
-    request.max_acceleration_scaling_factor = 0.15
+    request.max_velocity_scaling_factor = 1.0
+    request.max_acceleration_scaling_factor = 1.0
     constraints = Constraints()
     if path == '/arm/pose':
         xyz = vector(data['translation_m'], 3)
@@ -76,8 +76,11 @@ def make_goal(path, data, transform=None):
             names, positions = ['joint7'], [0.099 * opening]
             request.group_name = 'gripper'
         else:
-            positions = vector(data['joints_rad'], 6)
+            deltas = vector(data['delta_rad'], 6)
             names = [f'joint{i}' for i in range(1, 7)]
+            positions = [measured[name] + delta for name, delta in zip(names, deltas)]
+            if not all(math.isfinite(value) for value in positions):
+                raise ValueError("invalid_joint_target")
         for name, position in zip(names, positions):
             constraints.joint_constraints.append(JointConstraint(
                 joint_name=name, position=float(position),

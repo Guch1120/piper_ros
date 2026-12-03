@@ -38,14 +38,15 @@ class Detector:
             width, height = image.size
         return self.segment.future(
             ImageRequest(image=jpeg, width=width, height=height, prompt=labels[0],
-                         prompts=labels, source='moka', reset_tracking=True),
+                         prompts=labels, source='moka'),
             timeout=20,
         )
 
 
 def create_detectors():
     endpoints = {
-        'sam3': os.environ.get('MOKA_SAM3_ENDPOINT', '127.0.0.1:50051'),
+        'hybrid': os.environ.get('MOKA_HYBRID_ENDPOINT', '127.0.0.1:50051'),
+        'sam3': os.environ.get('MOKA_SAM3_ENDPOINT'),
         'yoloe': os.environ.get('MOKA_YOLOE_ENDPOINT'),
     }
     return {model: Detector(endpoint) for model, endpoint in endpoints.items() if endpoint}

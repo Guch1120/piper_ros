@@ -135,6 +135,10 @@ else
     docker compose "${PIPER_COMPOSE_FILES[@]}" up -d "$DOCKER_SERVICE_NAME"
 fi
 
+if [[ "${PIPER_COMPOSE_MODE}" == cpu && "${PIPER_START_MOKA:-0}" == 1 ]]; then
+    bash "$PROJECT_DIR/moka-gateway/run.bash"
+fi
+
 if [ ! -f "$TERMINATOR_CONFIG" ]; then
     echo "[ERROR] Terminator config が見つかりません: $TERMINATOR_CONFIG"
     exit 1
