@@ -1,0 +1,36 @@
+# 巡回走行 (vlm_topo_nav patrol) の設定。説明は patrol.py の先頭と README/src__vlm_topo_nav__README.md を参照。
+vlm_topo_patrol:
+  ros__parameters:
+    map_path: ""                 # graph.json。空なら map_dir の下で一番新しいもの (map_name で選べる)
+    map_dir: /ros2_ws/maps/vlm_topo_nav
+    map_name: ""
+    odom_topic: /odom
+    cmd_vel_topic: /commands/velocity
+    scan_topic: /scan
+    # URG の 0° がロボットの前から回っている角度 [rad]。前向きに付けたら 0.0、後ろ向きなら 3.1416。
+    # 後ろ向きだと、URG の視野 (240〜270°) では前方に死角ができ、前方を見られないので走らない。走行直前に必ず確認する
+    scan_yaw_offset: 0.0
+    scan_max_age: 0.5
+    require_scan_coverage: true  # false にすると、前方が URG に見えなくても走る (前方では止まらない。後ろ向きの URG で試すときだけ)
+    speed: 0.5                   # [m/s] 走行中でも `speed 0.3` や ros2 param set で変えられる
+    max_speed_limit: 0.7
+    accel: 0.5                   # [m/s^2] 加速の上限。減速・停止は即時
+    max_angular: 0.8
+    stop_dist: 0.45              # [m] URG からこの距離以内に物があれば止まる
+    slow_dist: 1.0               # [m] 止まる距離の手前この範囲で減速
+    half_width: 0.25             # [m] 前方の帯の半幅
+    min_creep: 0.15
+    arrive_radius: 0.4           # [m] サブゴール以外のノードの通過判定
+    arrive_radius_subgoal: 0.25  # [m] サブゴールで止まる判定
+    max_start_dist: 2.0          # [m] 最寄りのノードがこれより遠ければ走り出さない (odom の原点違い)
+    blocked_timeout: 60.0
+    clear_hold: 1.0
+    stuck_sec: 20.0
+    loop: false
+    check_landmarks: stopped+passive   # off | stopped | stopped+passive
+    stop_check_frames: 4
+    check_timeout: 8.0
+    detect_switch_sec: 1.0
+    detect_min_score: 0.3
+    arm_base_offset: [0.0, 0.0, 0.0]   # map_builder と同じ値にする
+    control_hz: 10.0

@@ -25,6 +25,8 @@ setup(
         'console_scripts': [
             'map_builder = vlm_topo_nav.map_builder:main',
             'builder_cli = vlm_topo_nav.builder_cli:main',
+            'patrol = vlm_topo_nav.patrol:main',
+            'patrol_cli = vlm_topo_nav.patrol_cli:main',
         ],
     },
 )
