@@ -79,7 +79,9 @@ def skill_catalog(limits: Limits) -> str:
         f'direction the gripper is pointing now, stopping "distance" meters before the fingertips '
         f'reach it. args: {{"object": <N, default 1>, "distance": <0..{limits.approach_distance_m}, '
         f'default 0.05>}}. Point the gripper first (move_hand rotation), open it, then approach. '
-        f'Run detect again after the base moved.',
+        f'If the base moved since the last detect, approach detects the object again by itself. '
+        f'To grasp: approach with distance 0.1, gripper open, approach again with distance 0.0 '
+        f'(fingertips at the object), then gripper close.',
         f'- turn_base: rotate the whole robot (mobile base) in place. args: {{"degrees": <left is +, '
         f'right is -, |degrees| <= {y}>}}. Use it only when look left/right cannot turn the camera '
         f'far enough, or to search another direction of the room. It does not tilt the camera up '
@@ -87,7 +89,9 @@ def skill_catalog(limits: Limits) -> str:
         f'first, look again, then drive.',
         f'- drive_base: drive the mobile base straight. args: {{"meters": <forward is +, '
         f'backward is -, |meters| <= {f}>}}. Use it when the target is out of the arm\'s reach '
-        f'(move_hand or approach reports it cannot reach), then detect again.',
+        f'(move_hand or approach reports it cannot reach), then detect again. Driving forward '
+        f'is checked with the camera and stops short of obstacles (it may move less than asked); '
+        f'the camera must face forward (use home first if it does not).',
         '- done: the task is complete. args: {"reason": "..."}',
         '- fail: the task cannot be completed. args: {"reason": "..."}',
     ])
@@ -101,6 +105,9 @@ def build_system_prompt(limits: Limits, robot_description: str) -> str:
         skill_catalog(limits),
         'Prefer small motions and check the result in the next image.',
         'Use detect before moving toward an object you have not located yet.',
+        'Read the result of your previous action in the history. If it FAILED, follow the '
+        'advice in its message; never repeat an action that just failed. '
+        'When the history shows that the task has been achieved, reply with done.',
         'Reply with ONLY one JSON object and nothing else, in this format:',
         '{"thought": "<one short sentence>", "skill": "<name>", "args": {...}}',
     ])
@@ -139,6 +146,45 @@ def early_fail_feedback(step: int, min_steps: int) -> Optional[str]:
     taken = step - 1
     if taken < int(min_steps):
         return EARLY_FAIL_MESSAGE.format(step=taken, min_steps=int(min_steps))
+    return None
+
+
+# 同じ引数でもう一度やっても状態が変わらないスキル (成功した直後の同じ呼び出しは無意味)
+IDEMPOTENT_SKILLS = ('home', 'approach', 'detect', 'gripper')
+
+
+def repeat_feedback(history: List[dict], skill: str, args: dict, max_same: int = 3) -> Optional[str]:
+    """直前と同じ行動の繰り返しを止めるとき、その理由 (VLM に返す文)。実行してよいなら None。
+
+    - 直前と同じスキル・同じ引数で、直前が FAILED: 同じ結果になるので止める
+    - 直前と同じで成功していて、繰り返しても状態が変わらないスキル (home / approach 等): 止めて done を促す
+    - 少しずつ動かすスキル (move_hand / look / drive_base 等) は、同じ行動が max_same 回続いたら止める
+    """
+    acted = [h for h in history if h.get('skill') not in TERMINAL_SKILLS]
+    if not acted:
+        return None
+    prev = acted[-1]
+    if prev.get('skill') != skill or prev.get('args', {}) != args:
+        return None
+    call = '%s %s' % (skill, json.dumps(args, ensure_ascii=False, separators=(',', ':')))
+    msg = str(prev.get('message', '')).strip()
+    if not prev.get('success'):
+        return ('you proposed %s again, but it just FAILED in step %s (%s). Repeating it will fail '
+                'again: follow the advice in that message or choose a different action.'
+                % (call, prev.get('step'), msg))
+    if skill in IDEMPOTENT_SKILLS:
+        return ('%s already succeeded in step %s (%s); doing it again changes nothing. If the task '
+                'is now complete, reply done; otherwise choose the next, different action.'
+                % (call, prev.get('step'), msg))
+    same = 0
+    for h in reversed(acted):
+        if h.get('skill') == skill and h.get('args', {}) == args:
+            same += 1
+        else:
+            break
+    if same >= int(max_same):
+        return ('%s has been repeated %d times in a row. Check the image and the results, then '
+                'choose a different action (or done if the task is complete).' % (call, same))
     return None
 
 
@@ -459,6 +505,81 @@ def object_depth(depth, cx: float, cy: float, bw: float, bh: float,
     if win.size < 3:
         return None
     return float(np.median(win))
+
+
+def depth_to_points(depth, fx: float, fy: float, cx: float, cy: float, stride: int = 4,
+                    z_min: float = 0.1, z_max: float = 3.0):
+    """深度画像 (2D 配列, m) -> カメラ光学フレーム (x 右, y 下, z 奥) の点群 (N, 3)。stride 画素おき。"""
+    import numpy as np
+    stride = max(1, int(stride))
+    z = np.asarray(depth, dtype=np.float64)[::stride, ::stride]
+    v, u = np.mgrid[0:depth.shape[0]:stride, 0:depth.shape[1]:stride]
+    m = np.isfinite(z) & (z >= z_min) & (z <= z_max)
+    z, u, v = z[m], u[m], v[m]
+    return np.stack([(u - cx) * z / fx, (v - cy) * z / fy, z], axis=-1)
+
+
+def transform_points(translation, rotation: Quat, points):
+    """tf (親 <- 子) で点群 (N, 3) を親フレームへ。"""
+    import numpy as np
+    x, y, z, w = quat_normalize(rotation)
+    r = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                  [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                  [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+    return np.asarray(points, dtype=np.float64) @ r.T + np.asarray(translation, dtype=np.float64)
+
+
+def forward_clearance(points, front_x: float, half_width: float, z_lo: float, z_hi: float,
+                      min_points: int = 20) -> Optional[float]:
+    """base_frame (x 前, y 左, z 上) の点群から、車体前端 (x = front_x) と前方の障害物の間の距離 [m]。
+
+    車体の幅 (|y| <= half_width) と高さ (z_lo..z_hi、床より上) の範囲で前端より前にある点を障害物とみなす。
+    深度のノイズで止まらないよう、近い順に min_points 番目の点の距離を使う。
+    障害物の点が min_points 個未満なら None (見えている範囲には何も無い)。
+    """
+    import numpy as np
+    pts = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+    m = ((pts[:, 0] > front_x) & (np.abs(pts[:, 1]) <= half_width)
+         & (pts[:, 2] >= z_lo) & (pts[:, 2] <= z_hi))
+    xs = pts[m, 0]
+    k = max(1, int(min_points))
+    if xs.size < k:
+        return None
+    return float(np.partition(xs, k - 1)[k - 1] - front_x)
+
+
+def base_moved(od0, od1, lin_tol: float = 0.01, ang_tol: float = math.radians(1.0)) -> bool:
+    """オドメトリ (x, y, yaw, ...) の 2 時点で台車が動いたか。"""
+    if od0 is None or od1 is None:
+        return False
+    return (math.hypot(od1[0] - od0[0], od1[1] - od0[1]) > lin_tol
+            or abs(angle_diff(od1[2], od0[2])) > ang_tol)
+
+
+def predict_after_base_motion(xyz, od0, od1) -> Tuple[float, float, float]:
+    """台車が od0 -> od1 と動いたとき、base_frame で見た静止物体 xyz の新しい位置。
+
+    base_frame は台車と一緒に動き、向きも台車と同じとみなす (取付位置のずれは無視するので、
+    回転したときは少しずれる。照合には余裕を持った距離を使うこと)。
+    """
+    c0, s0 = math.cos(od0[2]), math.sin(od0[2])
+    wx = od0[0] + c0 * xyz[0] - s0 * xyz[1]          # odom での物体位置
+    wy = od0[1] + s0 * xyz[0] + c0 * xyz[1]
+    dx, dy = wx - od1[0], wy - od1[1]
+    c1, s1 = math.cos(od1[2]), math.sin(od1[2])
+    return (c1 * dx + s1 * dy, -s1 * dx + c1 * dy, xyz[2])
+
+
+def nearest_object(objects: List[dict], p, max_dist: float) -> Optional[int]:
+    """3D 位置 ('xyz') が p に一番近い物体の番号 (1 始まり)。max_dist 以内に無ければ None。"""
+    best, best_d = None, max_dist
+    for i, o in enumerate(objects):
+        if 'xyz' not in o:
+            continue
+        d = math.dist(o['xyz'], p)
+        if d <= best_d:
+            best, best_d = i + 1, d
+    return best
 
 
 def approach_target(object_xyz, hand_q: Quat, distance: float, tcp_offset: float,

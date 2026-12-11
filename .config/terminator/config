@@ -322,7 +322,7 @@
     show_titlebar = False
     scrollback_lines = 5000
     use_custom_command = True
-    custom_command = bash ./docker/scripts/exec-in-docker-container.bash oit-kobuki-ws-ros2 bash /home/kobuki/kobuki_ws/bash_dir/run_ros_cmd.sh ros2 run kobuki_keyop kobuki_keyop_node cmd_vel:=/commands/velocity
+    custom_command = bash ./docker/scripts/exec-in-docker-container.bash oit-kobuki-ws-ros2 bash /home/kobuki/kobuki_ws/bash_dir/run_ros_cmd.sh ros2 run kobuki_keyop kobuki_keyop_node --ros-args -r cmd_vel:=/commands/velocity -r motor_power:=/commands/motor_power
   [[cmd_kobuki_urg]]
     background_color = "#300a24"
     background_darkness = 0.9

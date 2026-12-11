@@ -261,3 +261,90 @@ def test_early_fail_rejected_until_min_steps():
     assert msg is not None and '4 step' in msg and 'look' in msg
     assert core.early_fail_feedback(6, 5) is None
     assert core.early_fail_feedback(1, 0) is None    # 0 = 無効
+
+
+# ---------------------------------------------------------------- forward_clearance (drive_base 前方確認)
+def test_forward_clearance_nearest_obstacle_in_corridor():
+    import numpy as np
+    wall = np.array([[0.60, y, z] for y in np.linspace(-0.2, 0.2, 10) for z in np.linspace(0.0, 0.4, 10)])
+    c = core.forward_clearance(wall, front_x=0.15, half_width=0.25, z_lo=-0.25, z_hi=1.2, min_points=20)
+    assert c == pytest.approx(0.45)
+
+
+def test_forward_clearance_ignores_floor_sides_self_and_noise():
+    import numpy as np
+    floor = np.array([[x, 0.0, -0.30] for x in np.linspace(0.3, 2.0, 100)])        # 床
+    side = np.array([[0.4, 0.6, 0.1]] * 50)                                        # 車体の幅の外
+    body = np.array([[0.10, 0.0, 0.1]] * 50)                                       # 前端より後ろ (自分)
+    noise = np.array([[0.3, 0.0, 0.1]] * 5)                                        # 数点だけのノイズ
+    pts = np.vstack([floor, side, body, noise])
+    assert core.forward_clearance(pts, 0.15, 0.25, -0.25, 1.2, min_points=20) is None
+
+
+def test_depth_to_points_and_transform_roundtrip():
+    import numpy as np
+    depth = np.full((4, 4), 2.0)
+    pts = core.depth_to_points(depth, fx=1.0, fy=1.0, cx=1.5, cy=1.5, stride=1)
+    assert pts.shape == (16, 3)
+    assert np.allclose(pts[:, 2], 2.0)
+    # 光学フレーム (z 奥) -> base (x 前): z 軸を x 軸へ向ける回転 (y まわり +90°) と平行移動
+    q = core.quat_from_axis_angle((0.0, 1.0, 0.0), math.pi / 2)
+    out = core.transform_points((0.1, 0.0, 0.3), q, [[0.0, 0.0, 2.0]])
+    assert np.allclose(out[0], [2.1, 0.0, 0.3])
+
+
+# ---------------------------------------------------------------- repeat_feedback (同じ行動の繰り返し防止)
+def _h(step, skill, args, ok, msg=''):
+    return {'step': step, 'skill': skill, 'args': args, 'success': ok, 'message': msg}
+
+
+def test_repeat_after_success_of_idempotent_skill_is_blocked_and_suggests_done():
+    hist = [_h(1, 'home', {}, True, 'arm is at the home pose')]
+    fb = core.repeat_feedback(hist, 'home', {})
+    assert fb and 'done' in fb
+
+
+def test_repeat_after_failure_is_blocked():
+    hist = [_h(1, 'approach', {'object': 1, 'distance': 0.1}, False, 'the latest detection is too old')]
+    fb = core.repeat_feedback(hist, 'approach', {'object': 1, 'distance': 0.1})
+    assert fb and 'FAILED' in fb and 'too old' in fb
+
+
+def test_different_args_or_skill_is_allowed():
+    hist = [_h(1, 'approach', {'object': 1, 'distance': 0.1}, True)]
+    assert core.repeat_feedback(hist, 'approach', {'object': 1, 'distance': 0.05}) is None
+    assert core.repeat_feedback(hist, 'detect', {'prompt': 'bottle'}) is None
+    assert core.repeat_feedback([], 'home', {}) is None
+
+
+def test_incremental_skill_allowed_until_max_same():
+    a = {'direction': 'forward', 'meters': 0.05}
+    hist = [_h(1, 'shift', a, True)]
+    assert core.repeat_feedback(hist, 'shift', a, max_same=3) is None
+    hist.append(_h(2, 'shift', a, True))
+    assert core.repeat_feedback(hist, 'shift', a, max_same=3) is None
+    hist.append(_h(3, 'shift', a, True))
+    assert core.repeat_feedback(hist, 'shift', a, max_same=3) is not None
+
+
+# ---------------------------------------------------------------- 台車移動後の detect し直し
+def test_predict_after_forward_drive():
+    od0, od1 = (0.0, 0.0, 0.0), (0.2, 0.0, 0.0)
+    p = core.predict_after_base_motion((0.82, -0.02, 0.07), od0, od1)
+    assert p == pytest.approx((0.62, -0.02, 0.07))
+
+
+def test_predict_after_turn_left_object_moves_right():
+    od0, od1 = (1.0, 2.0, 0.3), (1.0, 2.0, 0.3 + math.pi / 2)
+    p = core.predict_after_base_motion((1.0, 0.0, 0.0), od0, od1)
+    assert p == pytest.approx((0.0, -1.0, 0.0), abs=1e-9)
+
+
+def test_base_moved_and_nearest_object():
+    assert not core.base_moved((0, 0, 0), (0.005, 0, 0.001))
+    assert core.base_moved((0, 0, 0), (0.2, 0, 0))
+    assert core.base_moved((0, 0, 0), (0, 0, math.radians(5)))
+    assert not core.base_moved(None, (0, 0, 0))
+    objs = [{'xyz': (1.0, 0.5, 0.0)}, {'score': 0.9}, {'xyz': (0.6, 0.0, 0.05)}]
+    assert core.nearest_object(objs, (0.62, -0.02, 0.07), 0.2) == 3
+    assert core.nearest_object(objs, (2.0, 2.0, 0.0), 0.2) is None

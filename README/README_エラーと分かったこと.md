@@ -564,63 +564,72 @@ Align Depth は「動かない定点カメラ」には便利だが、動ける�
 
 # カメラキャリブレーション手法のメモ
 
-カメラの取り付け位置（XYZ）と姿勢（RPY）に誤差がある場合、それぞれの専用スクリプトを使用してズレを計測・補正します。
-補正値の書き換え先ファイル：`src/piper_description/urdf/piper_macro.xacro` 内の `<origin xyz="..." rpy="..." />`
+ハンドカメラ(D435i)の取り付け位置(XYZ)や角度(RPY)を変えたら、URDF を実機に合わせ直す。
+ずれたままだと、検出した物体の3D位置と vlm_agent の前方障害物チェックが狂う。
 
----
+- 書き換え先: `src/piper_description/urdf/piper_macro.xacro` の `<xacro:sensor_d435i>` 内の `<origin xyz="..." rpy="..."/>`
+- どちらのスクリプトも **URDF は自動で書き換えない**。出力された値を手で書き写す。
+- `install/` の xacro はシンボリックリンクなので再ビルドは不要。書き換えた後、アームと MoveIt のペインを起動し直すと反映される。
 
-## 1. 姿勢（Roll, Pitch, Yaw）のキャリブレーション
-カメラが90度に正しく取り付けられておらず、傾いている（垂直・水平が出ていない）ズレを計測します。
-**※位置(XYZ)よりも先に、こちら(RPY)を正しく合わせることを推奨します。**
-使用スクリプト: `src/piper/piper/rpy_calibration.py`
+**順番: 1. 角度(RPY) → URDF を書き換えて起動し直す → 2. 位置(XYZ)**
 
-### 動作状況（前提条件）
-- **環境:** 平らな床（水平面）に、印刷したArUcoマーカー（`src/piper/aruco_marker_id0.png`、一辺10cmのもの）を置く。
-- **ロボットの姿勢:** アームを操作し、カメラがマーカーをほぼ上から見下ろす姿勢にする。マーカーのX軸(前方)とロボットのベースX軸の向きをなんとなく揃えておくとYawがきれいに計算できます。
+## 事前に起動するもの
 
-### 実行方法
-```bash
-# 事前に起動: ros2 launch piper calibration_tf.launch.py など
-ros2 run piper rpy_calibration
-```
-（実行するとカメラ映像が開き、マーカーの軸が描画されます）
+- アーム: `ros2 launch piper start_single_moveit_piper_action.launch.py`
+- カメラ: `ros2 launch realsense2_camera rs_launch.py align_depth.enable:=true enable_sync:=true enable_rgbd:=true pointcloud.enable:=true`
+- vlm_agent など、アームに指令を出すものは止めておく。
 
-### 修正方法（URDF書き換え）
-1. ターミナルに以下のような出力が出ます。
-   `Copy this into piper_macro.xacro: rpy="3.132 -1.550 3.100"`
-2. 出力された `rpy` の数値をそのまま `piper_macro.xacro` の `<origin rpy="..." />` にコピー＆ペーストしてください。
+## 1. 角度(RPY)のキャリブレーション
 
----
+使用スクリプト: `src/piper/piper/camera_roll_pitch_calibration_node.py`
+アームは動かさず、カメラ画像を見るだけ。
 
-## 2. 位置（X, Y, Z）のキャリブレーション
-手首先端(link6)の回転軸から、カメラのレンズ中心が物理的に何cmずれて付いているか（オフセット量）を計測します。
+1. 床や机などの**水平な面**に ArUco マーカー(`src/piper/aruco_marker_id0.png`、ID 0、一辺 10cm で印刷)を置く。
+   印刷した大きさが違う場合は `--ros-args -p marker_length:=<一辺の長さ[m]>` を付ける。
+2. カメラがマーカーをほぼ真上から見下ろす姿勢にアームを動かす。
+3. TF(`base_link` → カメラ)が必要なので、MoveIt か robot_state_publisher が起動していることを確認して実行する。
+   ```bash
+   ros2 run piper camera_roll_pitch_calibration
+   ```
+4. 出力の **`Corrected URDF rotation (wrapped): rpy="..."`** を `piper_macro.xacro` の `rpy` に書き写す。この段階では `xyz` は変えない。
+5. 起動し直してもう一度実行し、`normal error current -> calibrated` の current 側が小さくなったことを確認する。
+
+既定の `normal_only` モードは面の傾き(roll / pitch)だけを合わせるので、マーカーの向きは気にしなくてよい。
+
+## 2. 位置(XYZ)のキャリブレーション
+
 使用スクリプト: `src/piper/piper/camera_calibration.py`
+手首(joint6)を回し、画像上の特徴点の回り方と深度から、回転軸とレンズ中心の X / Y のずれを計算する(Z は出ないので実測する)。
 
-### 動作状況（前提条件）
-- **環境:** カメラの1メートルほど先に、模様やポスターなどがある壁（特徴点が取りやすい平面）があること。
-- **ロボットの姿勢:** 手首の回転軸（第6関節のZ軸）とカメラの光軸が平行（または交差）する基本姿勢。
+### 注意(アームが自動で動く)
 
-### 実行方法
-1. TFとロボット状態も必要なため、専用Launchを使用します。
-```bash
-ros2 launch piper calibration_tf.launch.py
-```
-2. 自動的に手首が左右に回転し、画像上の特徴点の動き（オプティカルフロー）と深度をもとに物理的なズレを計算します。
+- **実行すると確認なしで動き出す。** joint6 が -1.5 〜 +1.5 rad(左右約86度)回り、最後に元の角度へ戻る。非常停止をすぐ押せるようにしておく。
+- カメラの USB ケーブルが回転で引っ張られないか、周りに物がないかを先に確認する。
+- **`/joint_states` が出ていることを必ず先に確認する**(`ros2 topic echo /joint_states --once`)。
+  受信できていないと現在の姿勢を全関節 0 とみなし、**アームが全関節 0 の姿勢へ動いてしまう**。
+- 指令は `/joint_ctrl_single` に出る。`start_single_piper.launch.py` はこのトピックを `/joint_states` にリマップしているため、アームは動かない。
 
-### 修正方法（URDF書き換え）
-1. ターミナルに以下のように「計算上のオフセット量」が出力されます。
+### 手順
+
+1. カメラの 1m ほど先に、模様やポスターのある壁がある状態にする。
+2. 手首の回転軸(joint6 の Z 軸)とカメラの光軸がほぼ平行になる姿勢にする。
+3. 実行する。
+   ```bash
+   ros2 launch piper calibration_tf.launch.py
+   ```
+   この launch は robot_state_publisher も起動する。
+4. 出力された値を `xyz` と見比べて、必要なら書き換える。
    ```text
    Calculated X Offset: -0.0450 m (-4.5 cm)
    Calculated Y Offset: 0.0570 m (5.7 cm)
    ```
-2. この計算値と、`piper_macro.xacro` に書かれている `xyz="-0.04 0.0 0.055"` の数値を見比べます。
-   （例：計算上Xが `-0.045` なのに URDFが `-0.040` だった場合、URDFの設定が実機に対して5mm間違っています）
-3. 計算値がより実機（実測値）に近いと判断した場合は、`piper_macro.xacro` の `xyz="..."` をターミナルに表示された計算値（m単位）に書き換えて微調整します。
+   特徴点の画像は実行したディレクトリの `calibration_result.png` に保存される。
 
+## 終わったら
 
+`src/vlm_agent/config/vlm_agent.yaml` の `robot_description` にある「カメラはグリッパより何cm後ろ・上・左」の説明も、新しい取り付けに合わせて直す。
 
 実機のlaunchを起動しない限りlinkのTFは出てこないのでbase linkとlink6はつながらない
-
 
 
 # そもそもURDFってなんだっけ

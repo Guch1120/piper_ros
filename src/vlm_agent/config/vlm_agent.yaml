@@ -5,10 +5,16 @@ vlm_agent:
     mode: confirm                # dry_run | confirm | auto
     image_topic: /camera/camera/color/image_raw
     image_topic_type: auto
+    # カメラと指先の位置関係は tf (link6 -> camera_color_optical_frame / tcp) の実測 (2026-11-29)
     robot_description: >-
       The robot is a 6-DoF arm with a parallel gripper mounted on a mobile base.
-      The camera is mounted on the gripper (wrist camera), so the view moves with the hand;
-      the gripper fingers point roughly in the viewing direction.
+      The camera is mounted on the gripper (wrist camera), so the view moves with the hand,
+      and the fingers point in nearly the same direction as the camera.
+      The camera is NOT at the fingertips: it is about 7 cm behind them and about 4 cm above
+      and 3 cm to the left of the fingers, so the fingertips are at the bottom-right corner
+      of the image or just outside it. An object near the image center is not exactly in
+      line with the fingers when it is close. To bring the fingertips to an object, use
+      approach (it uses the 3D position and corrects this offset), not move_hand.
     max_steps: 20
     history_len: 6
     max_invalid_replies: 3
@@ -23,7 +29,7 @@ vlm_agent:
     llm_max_width: 640
     skill_timeout: 90.0
     confirm_timeout: 0.0
-    limits.hand_translation_m: 0.05
+    limits.hand_translation_m: 0.10   # move_hand 1 回の移動上限 (0.05 では実機で足りなかった)
     limits.hand_rotation_deg: 15.0
     limits.base_forward_m: 0.30
     limits.base_turn_deg: 45.0
@@ -33,7 +39,7 @@ vlm_agent:
 
 vlm_skill_server:
   ros__parameters:
-    limits.hand_translation_m: 0.05
+    limits.hand_translation_m: 0.10   # move_hand 1 回の移動上限 (0.05 では実機で足りなかった)
     limits.hand_rotation_deg: 15.0
     limits.base_forward_m: 0.30
     limits.base_turn_deg: 45.0
@@ -42,7 +48,9 @@ vlm_skill_server:
     arm_group: arm
     ee_link: link6
     base_frame: base_link
-    hand_speed_scale: 0.2
+    # 直線経路 (move_hand / look / approach) の軌道の時間を 1/scale 倍に引き伸ばす (1.0 = 等倍)。
+    # 実機未確認の間は 0.2 (5 倍) だったが、手先を伸ばした approach が 42 s かかったので等倍に (2026-11-29)
+    hand_speed_scale: 1.0
     cartesian_min_fraction: 0.95
     gripper_group: gripper
     gripper_joint: joint7
@@ -54,7 +62,7 @@ vlm_skill_server:
     # home スキルの関節角 [rad] (既定は SRDF の "zero")。実機で安全な待機姿勢に合わせて変える
     # すべて 0 は joint2/joint3 が可動限界の端で、ここからは move_hand / look の直線経路が作れない。
     # 実機で安全を確認して構えの姿勢 (例: [0.0, 0.8, -0.8, 0.0, 0.5, 0.0]、カメラ 30° 下向き) にする
-    home_joints: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    home_joints: [0.0, 0.8, -0.8, 0.0, 0.5, 0.0]
     home_speed_scale: 0.2
     # approach: link6 から指先まで [m] (既定は指の関節原点 0.1358。実機の指先までを測って合わせる)
     tcp_offset: 0.1358
@@ -80,3 +88,13 @@ vlm_skill_server:
     odom_topic: /odom
     base_linear_speed: 0.10
     base_angular_speed: 0.40
+    # 終盤の最低速度と到着判定。アーム等を積んだ実機は 0.03 m/s では動き出せず、
+    # 目標の 2.5 cm 手前で止まってタイムアウトした (2026-11-29) ので上げている
+    base_min_linear_speed: 0.05
+    base_linear_tolerance: 0.01
+    # drive_base の前進は手先カメラの深度画像で前方を確かめ、障害物の手前で止まる (base_link 基準 [m])
+    obstacle_check: true
+    base_front_offset: 0.15          # Piper の土台 -> 固定棚の前端 (2026-11-29 実測 150 mm)
+    base_half_width: 0.25            # 車体の幅の半分 (未実測。棚の幅/2 + 余裕に合わせる)
+    base_stop_margin: 0.10           # 前端と障害物の間に残す距離
+    obstacle_z_min: -0.25            # これより低い点は床として無視 (床は base_link の約 -0.30)

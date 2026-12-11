@@ -60,6 +60,8 @@ class VlmAgent(Node):
             'max_steps': 20,
             'history_len': 6,
             'max_invalid_replies': 3,          # 連続して不正な応答がこの回数続いたら fail
+            'max_repeat_same': 3,              # move_hand 等の同じ行動がこの回数続いたら止める
+            'max_repeat_blocks': 3,            # 繰り返しを止めても直らずこの回数続いたら fail
             'min_steps_before_fail': 5,        # これより少ない手数での fail は受け付けない (0 = 無効)
             'confirm_fail': True,              # confirm モードで fail も承認を求める
             'settle_sec': 0.7,                 # 動作後、新しいフレームが届くまで待つ
@@ -105,6 +107,9 @@ class VlmAgent(Node):
                                  callback_group=self.cb)
         self.create_service(SetBool, '/vlm_agent/approve', self._on_approve,
                             callback_group=self.cb)
+        self.reject_reason = None  # (text, monotonic)。operator_cli が却下の直前に送る
+        self.create_subscription(String, '/vlm_agent/reject_reason', self._on_reject_reason, 10,
+                                 callback_group=self.cb)
         self.skill_cli = ActionClient(self, ExecuteSkill, '/vlm_agent/execute_skill',
                                       callback_group=self.cb)
 
@@ -162,6 +167,23 @@ class VlmAgent(Node):
         if appr is not None:
             appr[0].set()
 
+    def _on_reject_reason(self, msg):
+        with self.lock:
+            self.reject_reason = (msg.data.strip(), time.monotonic())
+
+    def _take_reject_reason(self, since, wait=0.5):
+        """since 以降に届いた却下理由を返す (トピックとサービスの到着順は保証されないので少し待つ)。"""
+        deadline = time.monotonic() + wait
+        while True:
+            with self.lock:
+                r = self.reject_reason
+                if r is not None and r[1] >= since:
+                    self.reject_reason = None
+                    return r[0]
+            if time.monotonic() > deadline:
+                return ''
+            time.sleep(0.05)
+
     def _on_approve(self, req, res):
         with self.lock:
             appr = self.approval
@@ -187,7 +209,7 @@ class VlmAgent(Node):
     # ------------------------------------------------------------ episode
     def _run_episode(self, task, seq):
         run_dir = self._open_log(task, seq)
-        history, step, invalid, feedback = [], 0, 0, ''
+        history, step, invalid, feedback, blocked = [], 0, 0, '', 0
         outcome, reason = 'max_steps', 'reached max_steps'
         max_steps = int(self.p('max_steps'))
         self.get_logger().info('episode %d start: %s (log: %s)' % (seq, task, run_dir))
@@ -220,6 +242,34 @@ class VlmAgent(Node):
                     continue
                 invalid, feedback = 0, ''
                 rec['decision'] = dec.to_dict()
+                if not dec.terminal:
+                    # 小さい VLM は結果を読まずに同じ行動を繰り返しがちなので、実行せず理由を返す
+                    again = core.repeat_feedback(history, dec.skill, dec.args,
+                                                 int(self.p('max_repeat_same')))
+                    if again:
+                        blocked += 1
+                        feedback = again
+                        rec['blocked_repeat'] = again
+                        self._log(run_dir, rec)
+                        self.get_logger().warning('step %d: repeated %s blocked: %s'
+                                                  % (step, dec.skill, again))
+                        self._status('blocked_repeat', episode=seq, step=step, task=task,
+                                     skill=dec.skill, args=dec.args, reason=again)
+                        step -= 1   # 実行していないので手数に数えない
+                        if blocked >= int(self.p('max_repeat_blocks')):
+                            prev = [h for h in history if h.get('skill') not in core.TERMINAL_SKILLS]
+                            if prev and prev[-1].get('success'):
+                                # 直前の行動は成功している (例: go home の home)。失敗ではないので
+                                # 'stalled' として終え、done と判断するかはオペレータに任せる
+                                outcome = 'stalled'
+                                reason = ('the last action succeeded (%s: %s), but the VLM kept '
+                                          'proposing it instead of done' % (
+                                              prev[-1].get('skill'), prev[-1].get('message', '')))
+                            else:
+                                outcome, reason = 'fail', 'stuck repeating the same action: ' + again
+                            break
+                        continue
+                    blocked = 0
                 self.get_logger().info('step %d: %s %s  (%s)' % (
                     step, dec.skill, json.dumps(dec.args, ensure_ascii=False), dec.thought))
                 if dec.skill == 'fail':
@@ -261,8 +311,11 @@ class VlmAgent(Node):
         if early:
             return early
         if str(self.p('mode')) == 'confirm' and bool(self.p('confirm_fail')):
+            t_ask = time.monotonic()
             if not self._wait_approval(seq, step, task, dec):
-                return core.OPERATOR_REJECTED_FAIL_MESSAGE
+                why = self._take_reject_reason(t_ask)
+                return core.OPERATOR_REJECTED_FAIL_MESSAGE + (
+                    ' The operator said: "%s"' % why if why else '')
         return None
 
     def _act(self, seq, step, task, dec):
@@ -270,8 +323,13 @@ class VlmAgent(Node):
         if mode == 'dry_run':
             return False, 'not executed (dry run)', {}
         if mode == 'confirm':
+            t_ask = time.monotonic()
             approved = self._wait_approval(seq, step, task, dec)
             if not approved:
+                why = self._take_reject_reason(t_ask)
+                if why:
+                    return False, 'rejected by the operator, who said: "%s". Follow this and ' \
+                        'choose a different action' % why, {}
                 return False, 'rejected by the operator; choose a different action', {}
         return self._execute_skill(dec)
 

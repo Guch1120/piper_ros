@@ -54,6 +54,14 @@ class Cancelled(Exception):
     pass
 
 
+class ObstacleCheckError(RuntimeError):
+    """前方の障害物を確認できない (深度・tf が無い、カメラが前を向いていない)。"""
+
+
+class ObstacleAhead(RuntimeError):
+    """前方に障害物があるので進まない / 止まった。"""
+
+
 class SkillServer(Node):
     def __init__(self):
         super().__init__('vlm_skill_server')
@@ -85,7 +93,7 @@ class SkillServer(Node):
             'gripper_hold_gap': 0.006,     # close 後の指の間隔がこれより広ければ「何か掴んでいる」
             'gripper_gap_scale': 1.0,      # 指の間隔 = joint7 * scale (joint7 が片指なら 2.0)
             'joint_states_topic': '/joint_states',
-            'moveit_timeout': 30.0,
+            'moveit_timeout': 30.0,        # 計画+実行の待ち時間 [s] (直線経路は軌道の長さ + これ)
             # home (SRDF の "zero" と同じ値が既定。実機に合わせて yaml で変える)
             'arm_joints': ['joint1', 'joint2', 'joint3', 'joint4', 'joint5', 'joint6'],
             'home_joints': [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
@@ -96,7 +104,8 @@ class SkillServer(Node):
             'camera_frame': 'camera_color_optical_frame',
             'approach_max_travel': 0.60,   # 1 回で手先が動いてよい距離
             'approach_min_z': -1.0,        # 目標の z (base_link) がこれ未満なら拒否 (机に刺さる防止)
-            'detection_max_age': 120.0,    # これより古い detect 結果には approach しない
+            'detection_max_age': 120.0,    # これより古い detect 結果は approach が自動で detect し直す
+            'redetect_match_dist': 0.20,   # 台車移動後に detect し直したとき、同じ物とみなす距離 [m]
             # 深度 (realsense: align_depth.enable:=true)
             'use_depth': True,
             'depth_topic': '/camera/camera/aligned_depth_to_color/image_raw',
@@ -123,6 +132,16 @@ class SkillServer(Node):
             'base_angular_tolerance_deg': 0.5,
             'odom_stale_sec': 0.5,
             'control_rate': 20.0,
+            # 前進時の障害物確認 (手先カメラの深度画像)。base_frame (Piper の土台) 基準 [m]
+            'obstacle_check': True,
+            'base_front_offset': 0.15,     # 車体 (Piper を固定している棚) の前端の x
+            'base_half_width': 0.25,       # 車体の幅の半分 (左右にこの範囲を確認する)
+            'base_stop_margin': 0.10,      # 前端と障害物の間にこれだけ残して止まる
+            'obstacle_z_min': -0.25,       # これより低い点は床として無視 (床は約 -0.30)
+            'obstacle_z_max': 1.20,        # これより高い点は無視 (天井・照明など)
+            'obstacle_min_points': 20,     # 深度のノイズで止まらないよう、この数以上で障害物とみなす
+            'obstacle_stride': 4,          # 深度画像を何画素おきに見るか
+            'obstacle_min_forward_view': 0.7,  # カメラの視線の前向き成分がこれ未満なら前方を確認できない
         }
         for k, v in defaults.items():
             self.declare_parameter(k, v)
@@ -355,12 +374,16 @@ class SkillServer(Node):
                 res.fraction * 100, res.error_code.val), {'fraction': res.fraction}
         traj = res.solution
         _slow_down(traj.joint_trajectory, float(self.p('hand_speed_scale')))
+        pts = traj.joint_trajectory.points
+        duration = (pts[-1].time_from_start.sec + pts[-1].time_from_start.nanosec * 1e-9) if pts else 0.0
 
         self._check_cancel(goal_handle)
         goal = ExecuteTrajectory.Goal()
         goal.trajectory = traj
+        # 待ち時間は軌道の長さ + 余裕。固定 (moveit_timeout) だと、長い軌道でアームはまだ動いて
+        # いるのに失敗を返してしまう (実機で 42 s の軌道に 30 s で TimeoutError になった)
         out = self._run_action(self.execute_cli, goal, goal_handle,
-                               float(self.p('moveit_timeout')))
+                               duration + float(self.p('moveit_timeout')))
         if out.error_code.val != MoveItErrorCodes.SUCCESS:
             return False, 'execution failed (MoveIt error %d)' % out.error_code.val, {}
         return True, 'ok', {'position': [tx, ty, tz], 'orientation': list(q)}
@@ -547,10 +570,44 @@ class SkillServer(Node):
         det = self.last_detection
         if det is None:
             return False, 'no detection yet; run detect first', {}
-        if time.monotonic() - det['time'] > float(self.p('detection_max_age')):
-            return False, 'the latest detection is too old; run detect again', {}
         n = args['object']
+        redetected = ''
+        with self.odom_lock:
+            od_now = self.odom
+        moved = core.base_moved(det.get('odom'), od_now)
+        if moved or time.monotonic() - det['time'] > float(self.p('detection_max_age')):
+            # 台車が動いた / 結果が古い: 同じ名前で detect し直し、予測した位置 (台車が動いていなければ
+            # 前回の位置、動いていれば移動量で補正した位置) に一番近いものを同じ物体とみなす
+            old = det['objects'][n - 1] if n <= len(det['objects']) else None
+            ok, text, _ = self._skill_detect(goal_handle, {'prompt': det['prompt']})
+            new = self.last_detection if ok else None
+            pred = None
+            if old is not None and 'xyz' in old:
+                pred = (core.predict_after_base_motion(old['xyz'], det['odom'], new['odom'])
+                        if moved and new is not None and det.get('odom') is not None
+                        and new.get('odom') is not None else old['xyz'])
+            m = None
+            if new is not None and pred is not None:
+                m = core.nearest_object(new['objects'], pred, float(self.p('redetect_match_dist')))
+            if m is not None:
+                n, det = m, new
+                redetected = ' (detected "%s" again%s: now #%d)' % (
+                    det['prompt'], ' after the base moved' if moved else '', n)
+            elif not moved:
+                # 台車は動いていないので前回の 3D 位置 (base_frame) はそのまま使える。
+                # 手先カメラが別の方を向いていて今は見えないだけのことが多い
+                self.last_detection = det
+                redetected = ' (not visible from the current view; used the detect from %.0f s ' \
+                    'ago)' % (time.monotonic() - det['time'])
+            else:
+                return False, 'the base moved, and "%s" #%d was not found again near its ' \
+                    'expected place (%s). Point the camera toward it (home or look) and detect ' \
+                    'again' % (det['prompt'], n, text), {}
         objs = det['objects']
+        if not objs:
+            return False, 'the latest detect of "%s" found nothing, so there is nothing to ' \
+                'approach. Run detect again first, with a short object name (one or two words, ' \
+                'e.g. "bottle")' % det['prompt'], {}
         if n > len(objs):
             return False, 'object #%d does not exist (latest detect of "%s" has %d)' % (
                 n, det['prompt'], len(objs)), {}
@@ -581,8 +638,8 @@ class SkillServer(Node):
                     'error %d); try another gripper direction or move the base' % (
                         n, msg, out.error_code.val), {'target': list(target)}
             how = 'planned path'
-        return True, 'fingertips are now about %.2f m before "%s" #%d (moved %.2f m, %s)' % (
-            args['distance'], det['prompt'], n, travel, how), \
+        return True, 'fingertips are now about %.2f m before "%s" #%d (moved %.2f m, %s)%s' % (
+            args['distance'], det['prompt'], n, travel, how, redetected), \
             {'target': list(target), 'object_xyz': obj['xyz']}
 
     def _pose_constraints(self, position, q):
@@ -636,14 +693,56 @@ class SkillServer(Node):
                               'moved %.2f m' % args['meters'])
 
     def _run_base(self, motion, message):
-        self.last_detection = None   # 台車が動くと detect の 3D 位置 (base_link) は無効
         try:
-            motion()
+            note = motion()   # 文字列を返したらそれを結果の文にする (障害物の手前で止めた等)
+            # 台車が動くと detect の 3D 位置 (base_link) はずれるが、消さずに残す。
+            # approach が detect 時のオドメトリと比べて、自動で detect し直す
             od = self._fresh_odom()
-            return True, message, {'odom': {'x': od[0], 'y': od[1],
-                                            'yaw_deg': math.degrees(od[2])}}
+            return True, note or message, {'odom': {'x': od[0], 'y': od[1],
+                                                    'yaw_deg': math.degrees(od[2])}}
         finally:
             self._stop_base()   # 正常終了・失敗・キャンセルのどれでも必ず止める
+
+    def _forward_clearance(self):
+        """手先カメラの深度画像で、車体前端から前方の障害物までの距離 [m] を返す。
+
+        (clearance, depth_msg): 見えている範囲に障害物が無ければ clearance は None。
+        前方を確認できない (深度が無い・古い・tf が無い・カメラが前を向いていない) ときは ObstacleCheckError。
+        """
+        with self.depth_lock:
+            dm = self.depth_msg
+        info = self.camera_info
+        if dm is None or info is None:
+            raise ObstacleCheckError('depth image or camera_info not received')
+        msg, t = dm
+        if time.monotonic() - t > float(self.p('depth_max_age')):
+            raise ObstacleCheckError('depth image is stale')
+        depth = _depth_to_meters(msg)
+        dh, dw = depth.shape
+        kx, ky = dw / max(1, info.width or dw), dh / max(1, info.height or dh)
+        fx, fy, cx, cy = info.k[0] * kx, info.k[4] * ky, info.k[2] * kx, info.k[5] * ky
+        base = str(self.p('base_frame'))
+        try:
+            # 台車の移動中は腕を動かさないので最新の tf でよい
+            tf = self.tf_buffer.lookup_transform(base, msg.header.frame_id, rclpy.time.Time(),
+                                                 timeout=rclpy.duration.Duration(seconds=0.5))
+        except Exception as e:  # noqa: BLE001
+            raise ObstacleCheckError('no tf %s->%s (%s)' % (base, msg.header.frame_id,
+                                                            type(e).__name__))
+        tt, tr = tf.transform.translation, tf.transform.rotation
+        rot = (tr.x, tr.y, tr.z, tr.w)
+        view = core.quat_rotate(rot, (0.0, 0.0, 1.0))   # 光学フレームの視線 (+z) の base_frame での向き
+        if view[0] < float(self.p('obstacle_min_forward_view')):
+            raise ObstacleCheckError('the camera is not facing forward (view direction x=%.2f)'
+                                     % view[0])
+        pts = core.depth_to_points(depth, fx, fy, cx, cy, int(self.p('obstacle_stride')),
+                                   float(self.p('depth_min')), float(self.p('depth_max')))
+        pts = core.transform_points((tt.x, tt.y, tt.z), rot, pts)
+        c = core.forward_clearance(pts, float(self.p('base_front_offset')),
+                                   float(self.p('base_half_width')),
+                                   float(self.p('obstacle_z_min')), float(self.p('obstacle_z_max')),
+                                   int(self.p('obstacle_min_points')))
+        return c, msg
 
     def _turn(self, goal_handle, angle):
         x0, y0, yaw0, _ = self._fresh_odom()
@@ -660,21 +759,61 @@ class SkillServer(Node):
         x0, y0, yaw0, _ = self._fresh_odom()
         sign = 1.0 if distance > 0 else -1.0
         vmax, vmin = float(self.p('base_linear_speed')), float(self.p('base_min_linear_speed'))
+        tol = float(self.p('base_linear_tolerance'))
+        margin = float(self.p('base_stop_margin'))
+        note = None
+        guard = None
+        if distance > 0 and bool(self.p('obstacle_check')):
+            # 前進: 手先カメラの深度で前方を確かめ、障害物の手前 (margin) までしか進まない。
+            # 確かめられないときは進まない (安全側)。後退は見えないので確認しない
+            try:
+                clear, _ = self._forward_clearance()
+            except ObstacleCheckError as e:
+                raise ObstacleCheckError('%s; cannot check the path ahead, so the base did not '
+                                         'move (run home to face the camera forward)' % e)
+            if clear is not None:
+                allowed = clear - margin
+                if allowed <= tol:
+                    raise ObstacleAhead('an obstacle is %.2f m ahead of the base front (keeping '
+                                        '%.2f m); the base did not move. Use the arm from here '
+                                        'or turn_base' % (clear, margin))
+                if allowed < distance:
+                    note = ('moved %.2f m instead of %.2f m: stopped %.2f m before an obstacle '
+                            'ahead' % (allowed, distance, margin))
+                    distance = allowed
+            last = {'msg': None}
+
+            def guard():
+                # 走行中も新しい深度フレームごとに確かめる (人が前に入った等)
+                with self.depth_lock:
+                    dm = self.depth_msg
+                if dm is not None and time.monotonic() - dm[1] > float(self.p('depth_max_age')):
+                    raise ObstacleCheckError('depth image became stale while driving; stopped')
+                if dm is None or dm[0] is last['msg']:
+                    return
+                c, m = self._forward_clearance()
+                last['msg'] = m
+                if c is not None and c <= margin:
+                    raise ObstacleAhead('stopped: an obstacle came within %.2f m of the base '
+                                        'front while driving' % c)
         timeout = abs(distance) / max(vmin, 0.5 * vmax) + 3.0
 
         def remaining(od):
             along = (od[0] - x0) * math.cos(yaw0) + (od[1] - y0) * math.sin(yaw0)
             return abs(distance) - sign * along
-        self._control_loop(goal_handle, timeout, remaining,
-                           float(self.p('base_linear_tolerance')), vmax, vmin,
+        self._control_loop(goal_handle, timeout, remaining, tol, vmax, vmin,
                            float(self.p('base_slow_zone_m')),
-                           lambda v: _twist(sign * v, 0.0))
+                           lambda v: _twist(sign * v, 0.0), guard)
+        return note
 
-    def _control_loop(self, goal_handle, timeout, remaining_fn, tol, vmax, vmin, slow, make_cmd):
+    def _control_loop(self, goal_handle, timeout, remaining_fn, tol, vmax, vmin, slow, make_cmd,
+                      guard=None):
         period = 1.0 / max(1.0, float(self.p('control_rate')))
         deadline = time.monotonic() + timeout
         while True:
             self._check_cancel(goal_handle)
+            if guard is not None:
+                guard()
             rem = remaining_fn(self._fresh_odom())
             if rem <= tol:
                 return

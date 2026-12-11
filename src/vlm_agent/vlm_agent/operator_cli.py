@@ -12,6 +12,7 @@ import queue
 import select
 import sys
 import threading
+import unicodedata
 
 import rclpy
 import rclpy.executors
@@ -34,10 +35,14 @@ class OperatorCli(Node):
         self.approve = self.create_client(SetBool, '/vlm_agent/approve')
         self.task_pub = self.create_publisher(String, '/vlm_agent/task', 10)
         self.stop_pub = self.create_publisher(Empty, '/vlm_agent/stop', 10)
+        # 却下の理由 (承認サービスは bool だけなので、却下の直前にトピックで送る)
+        self.reason_pub = self.create_publisher(String, '/vlm_agent/reject_reason', 10)
 
-    def send_approval(self, ok: bool) -> str:
+    def send_approval(self, ok: bool, reason: str = '') -> str:
         if not self.approve.wait_for_service(timeout_sec=2.0):
             return '/vlm_agent/approve is not available'
+        if not ok and reason:
+            self.reason_pub.publish(String(data=reason))
         req = SetBool.Request()
         req.data = ok
         fut = self.approve.call_async(req)
@@ -104,6 +109,10 @@ def main(args=None):
                     prompt_shown = False
                 elif st.get('state') == 'executing':
                     print('  executing %s ...' % st.get('skill'), flush=True)
+                elif st.get('state') == 'blocked_repeat':
+                    print('\n  [blocked repeat] %s %s was not executed: %s' % (
+                        st.get('skill'), json.dumps(st.get('args', {}), ensure_ascii=False),
+                        st.get('reason', '')), flush=True)
                 last_status = st
                 continue
 
@@ -115,18 +124,41 @@ def main(args=None):
             ready, _, _ = select.select([sys.stdin], [], [], 0.2)
             if not ready:
                 continue
-            line = sys.stdin.readline()
-            if line == '':
+            # 日本語入力がオンのまま打つと全角文字 (ｙ や全角スペース) が来る。
+            # 不正なバイトでも落ちないよう bytes で読んで置換デコードし、NFKC で半角に寄せる (ｙ -> y)
+            raw_line = sys.stdin.buffer.readline()
+            if raw_line == b'':
                 break    # EOF
-            line = line.strip()
+            line = unicodedata.normalize(
+                'NFKC', raw_line.decode('utf-8', errors='replace')).strip()
             prompt_shown = False
             if line.lower() in ('s', 'stop'):
                 node.stop_pub.publish(Empty())
                 print('  -> stop sent')
                 pending = None
             elif pending is not None:
-                ok = line.lower() in ('', 'y', 'yes')
-                print('  -> %s' % node.send_approval(ok))
+                # 承認は Enter / y / yes、却下は n / no だけ。それ以外 (打ち間違い等) は却下にせず聞き直す
+                ans = line.lower()
+                reason = ''
+                if ans in ('', 'y', 'yes'):
+                    ok = True
+                elif ans in ('n', 'no') or ans.startswith(('n ', 'no ')):
+                    # 「n 理由」で一度に、「n」だけなら続けて理由を聞く (Enter で省略)
+                    ok = False
+                    reason = line.split(None, 1)[1].strip() if ' ' in line else ''
+                    if not reason:
+                        print('  reason (Enter to skip)> ', end='', flush=True)
+                        raw_reason = sys.stdin.buffer.readline()
+                        reason = unicodedata.normalize(
+                            'NFC', raw_reason.decode('utf-8', errors='replace')).strip()
+                else:
+                    print('  -> unrecognized input %r: type y (or Enter) to approve, n to reject, '
+                          's to stop' % line)
+                    print('  execute? [Y/n/s(top)] ', end='', flush=True)
+                    prompt_shown = True
+                    continue
+                print('  -> %s%s' % (node.send_approval(ok, reason),
+                                      (': ' + reason) if reason else ''))
                 pending = None
             elif line:
                 node.task_pub.publish(String(data=line))
