@@ -110,3 +110,14 @@ def test_scan_ignored_without_data():
     from vlm_topo_nav.localizer import scan_likelihood, LocalizerParams
     assert scan_likelihood(None, _scan(1, 1, 1), LocalizerParams()) == 1.0
     assert scan_likelihood(_scan(1, 1, 1), None, LocalizerParams()) == 1.0
+
+
+def test_clear_evidence_reestimates_from_scratch():
+    loc = Localizer(_graph())
+    loc.reset(Pose2D(3.0, 0.0, 0.0))
+    loc.observe(['shelf'], ['door', 'plant'])            # 誤った観測 (node 2 のはず)
+    assert loc.estimate().node == 2
+    loc.clear_evidence()
+    loc.move(Pose2D(3.0, 0.0, 0.0))
+    est = loc.observe(['door', 'plant'], ['shelf'])
+    assert est.node == 1

@@ -43,7 +43,10 @@ from vlm_topo_nav import floorguide, scanfeat
 from vlm_topo_nav import patrol_core as pc
 from vlm_topo_nav.localizer import Localizer
 from vlm_topo_nav import labeling
-from vlm_topo_nav.graph import Pose2D, TopoGraph, yaw_from_quat
+from vlm_topo_nav.graph import Landmark, Pose2D, TopoGraph, yaw_from_quat
+
+
+ACTIVE = ('running', 'blocked', 'checking', 'recovering')
 
 
 class Patrol(Node):
@@ -92,6 +95,9 @@ class Patrol(Node):
             'arm_base_frame': 'base_link', 'camera_frame': 'camera_color_optical_frame',
             'floor_gain': 0.3, 'floor_max_w': 0.15, 'floor_deadband': 0.05, 'floor_reach_frac': 0.35,
             'floor_max_age': 1.5, 'floor_log_sec': 1.0,
+            # 見失ったとき (推定が低い・期待のノードと違う) に、止まってその場で回り、観察し直す。off | on
+            'recover': 'on', 'recover_angles_deg': [60.0, -120.0, 180.0], 'recover_turn_rate': 0.5,
+            'recover_frames': 4, 'recover_timeout': 8.0, 'recover_candidates': 4, 'recover_max_prompts': 12,
             'localize_scan': True,       # 止まったときの LiDAR の形も、ノード推定の観測に使う
             'frame_max_gap': 1.0,        # [s] 撮影時刻の姿勢が odom の記録から、これより離れていたら届いた時刻で代用
             'arm_base_offset': [0.0, 0.0, 0.0],
@@ -134,6 +140,8 @@ class Patrol(Node):
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.cam_yaw = None            # (向き [rad], monotonic)。tf から
+        self.last_scan = None          # 直近の停止中の LiDAR の形 (見失ったあとの推定でも使う)
+        self.rec = None                # 観察し直しの進行
         self.scan_raw = None           # 直近の LaserScan (止まったときの形の記録に使う)
         self.mask = None               # (ID マスク, 画像の幅, 受信の monotonic)
         self.fx = None                 # 画像の幅 cinfo_w に対する横の焦点距離 [px]
@@ -219,7 +227,7 @@ class Patrol(Node):
         self.guard = (res, time.monotonic())
 
     def _on_cmd_vel(self, msg):
-        if self.state not in ('running', 'blocked', 'checking'):
+        if self.state not in ACTIVE:
             return
         if not self.tracker.is_own(msg.linear.x, msg.angular.z, time.monotonic()):
             self._pause('keyop の操作を検出しました', publish_zero=True)
@@ -287,7 +295,7 @@ class Patrol(Node):
                 self.get_logger().warning('speed %.2f は受け付けられません: %s' % (v, res.reason))
             self._status()
         elif cmd == 'pause':
-            if self.state in ('running', 'blocked', 'checking'):
+            if self.state in ACTIVE:
                 self._pause('操作で一時停止', publish_zero=True)
         elif cmd == 'resume':
             self._resume()
@@ -323,7 +331,7 @@ class Patrol(Node):
         return route, err
 
     def _start(self, tokens):
-        if self.state in ('running', 'blocked', 'checking'):
+        if self.state in ACTIVE:
             self.get_logger().warning('走行中です。先に stop してください')
             return
         why = self._precheck()
@@ -371,6 +379,7 @@ class Patrol(Node):
     def _pause(self, reason, publish_zero=False):
         self.state, self.reason = 'paused', reason
         self.check = None
+        self.rec = None
         self.v_prev = 0.0
         if publish_zero:
             self._publish(0.0, 0.0)
@@ -383,12 +392,12 @@ class Patrol(Node):
         self.reason = reason
         self.get_logger().error(reason)
         self._log('error', reason=reason)
-        if self.state not in ('running', 'blocked', 'checking', 'paused'):
+        if self.state not in ACTIVE + ('paused',):
             self.state = 'error'
         self._status(force=True)
 
     def _finish(self, state, reason):
-        if self.state in ('running', 'blocked', 'checking'):
+        if self.state in ACTIVE:
             self._publish(0.0, 0.0)
         self.state, self.reason = state, reason
         self.check = None
@@ -402,7 +411,7 @@ class Patrol(Node):
         now = time.monotonic()
         dt = clamp_dt(now - self.last_tick)
         self.last_tick = now
-        if self.state not in ('running', 'blocked', 'checking'):
+        if self.state not in ACTIVE:
             self._status()
             return
         why = self._precheck()
@@ -416,6 +425,8 @@ class Patrol(Node):
             return
         if self.state == 'checking':
             return self._tick_checking(now)
+        if self.state == 'recovering':
+            return self._tick_recovering(now)
         pose = self.pose[0]
         node_id, is_sub = self.route[self.idx]
         node = self.graph.nodes[node_id]
@@ -471,6 +482,127 @@ class Patrol(Node):
         self.v_prev = v
         self._publish(v, w)
         self._status()
+
+    # ------------------------------------------------------------ 見失ったときの観察し直し
+    def _recover_names(self, expected, loc):
+        """観察し直しで探す名前: 期待のノードと、今の推定で確率の高い上位のノードの目印 (名前の重複は除く)。"""
+        ids = [expected.id] + [int(i) for i in (loc.get('belief') or {})]
+        names, seen_ids = [], set()
+        for i in ids:
+            if i in seen_ids or i not in self.graph.nodes:
+                continue
+            seen_ids.add(i)
+            if len(seen_ids) > int(self.p('recover_candidates')) + 1:
+                break
+            for lm in self.graph.nodes[i].landmarks:
+                n = labeling.normalize_name(lm.name)
+                if n not in names:
+                    names.append(n)
+        return names[:int(self.p('recover_max_prompts'))]
+
+    def _begin_recover(self, expected, loc):
+        names = self._recover_names(expected, loc)
+        if not names or self.pose is None:
+            return self._pause('見失いました (推定ノード %s、期待 %d)。観察し直す目印がありません' % (loc['node'], expected.id),
+                               publish_zero=True)
+        pose = self.pose[0]
+        angles = [math.radians(float(a)) for a in self.p('recover_angles_deg')]
+        targets, cum = [], 0.0
+        for a in angles:                       # 度数は、前の向きからの回転量。絶対の向きに直す
+            cum += a
+            targets.append(pc.norm_angle(pose.yaw + cum))
+        self.prompts_pub.publish(StringArray(data=names + [str(self.p('floor_prompt'))]))
+        self.rec = {'expected': expected.id, 'names': names, 'targets': targets, 'k': -1, 'phase': 'turn',
+                    'seen': set(), 'queried': False, 'frames': [], 'start_yaw': pose.yaw,
+                    'loc': loc, 'scan': self.last_scan, 'deadline': time.monotonic() + 60.0,
+                    'first': True}
+        self.state, self.reason = 'recovering', '見失い: その場で回って観察し直します'
+        self.v_prev = 0.0
+        self.check = None
+        self._publish(0.0, 0.0)
+        self._log('recover_start', expected=expected.id, estimated=loc['node'], prob=loc['prob'],
+                  names=names, headings_deg=[round(math.degrees(t), 1) for t in targets],
+                  pose=self._pose_dict())
+        self.get_logger().warning('見失いました (推定ノード %s、確率 %.2f、期待 %d)。その場で回って %s を探します'
+                                  % (loc['node'], loc['prob'], expected.id, ', '.join(names)))
+        # 向きを変える前に、今の向きでも集める
+        self._collect_start(time.monotonic())
+        self._status(force=True)
+
+    def _collect_start(self, now):
+        r = self.rec
+        r['phase'] = 'collect'
+        r['t_from'] = now + float(self.p('detect_switch_sec')) if r['first'] else now + 0.4
+        r['first'] = False
+        r['frames'] = []
+        r['t_end'] = now + float(self.p('recover_timeout'))
+        self.check = {'node': None, 'frames': r['frames'], 't_from': r['t_from'], 'names': r['names']}
+
+    def _tick_recovering(self, now):
+        r = self.rec
+        if r is None or now > r['deadline']:
+            self.check = None
+            return self._pause('観察し直しが終わりません', publish_zero=True)
+        if r['phase'] == 'collect':
+            self._publish(0.0, 0.0)
+            if len(r['frames']) >= int(self.p('recover_frames')) or now > r['t_end']:
+                self._collect_done()
+                r['k'] += 1
+                if r['k'] >= len(r['targets']):
+                    return self._finish_recover()
+                r['phase'] = 'turn'
+            self._status()
+            return
+        # 向きを変える (その場旋回。前進はしない)
+        pose = self.pose[0]
+        err = pc.norm_angle(r['targets'][r['k']] - pose.yaw)
+        if abs(err) < math.radians(4.0):
+            self._publish(0.0, 0.0)
+            return self._collect_start(now)
+        rate = min(float(self.p('recover_turn_rate')), max(0.2, abs(1.5 * err)))
+        self._publish(0.0, math.copysign(rate, err))
+        self._status()
+
+    def _collect_done(self):
+        """今の向きで集めたフレームで、探した名前のうち見えたものを数える。"""
+        r = self.rec
+        class _N:                                  # evaluate_landmarks に渡すための、名前だけの仮のノード
+            landmarks = [Landmark(name=n) for n in r['names']]
+        res = pc.evaluate_landmarks(_N, r['frames'], tuple(float(v) for v in self.p('arm_base_offset')),
+                                    float(self.p('detect_min_score')))
+        r['seen'].update(res['seen'])
+        if res['frames'] > 0:
+            r['queried'] = True
+        self._log('recover_look', heading_deg=round(math.degrees(self.pose[0].yaw), 1),
+                  frames=res['frames'], seen=res['seen'], not_seen=res['not_seen'])
+        self.check = None
+
+    def _finish_recover(self):
+        r = self.rec
+        self.check = None
+        self._publish(0.0, 0.0)
+        seen = sorted(r['seen'])
+        not_seen = sorted(set(r['names']) - r['seen']) if r['queried'] else []
+        if not r['queried']:
+            return self._pause('見失いました。観察し直しで、SAM3 の結果が来ませんでした', publish_zero=True)
+        # 最初の確認 (見失った原因) の観測は捨てて、見回した全体で推定し直す。LiDAR の形は、最初の向きのものだけ使う
+        self.loc.clear_evidence()
+        self.loc.move(self.pose[0])
+        est = self.loc.observe(seen, not_seen, {}, r['scan'])
+        out = {'expected': r['expected'], 'node': est.node, 'prob': round(est.prob, 3), 'confident': est.confident,
+               'lost': est.lost, 'seen': seen, 'not_seen': not_seen, 'belief': est.belief}
+        self._log('recover_done', **out)
+        # 元の向きへ戻る必要はない (次の経路は、今の位置と向きから引く)
+        self.rec = None
+        if est.confident and est.node == r['expected']:
+            self.get_logger().info('観察し直して、ノード %d にいると確認できました (確率 %.2f)。続けます' % (est.node, est.prob))
+            self.state, self.reason = 'running', ''
+            return self._advance()
+        if est.confident:
+            return self._pause('観察し直した結果、ノード %s にいる可能性が高いです (確率 %.2f、期待は %d)。'
+                               '位置が地図とずれています。確認して resume してください' % (est.node, est.prob, r['expected']))
+        return self._pause('観察し直しても、どのノードか決められません (最有力 %s、確率 %.2f)。'
+                           '場所を確認して resume するか、stop してください' % (est.node, est.prob))
 
     def _camera_yaw(self, now):
         """光学軸がロボットの前から回っている角度 [rad]。tf (joint_states 由来) から。引けなければ固定値。"""
@@ -549,8 +681,10 @@ class Patrol(Node):
             self._status()
             return
         node = self.graph.nodes[c['node']]
-        self._finish_check(node, 'stopped', c.get('arrival_error', 0.0))
+        loc = self._finish_check(node, 'stopped', c.get('arrival_error', 0.0))
         self.state = 'running'
+        if loc and str(self.p('recover')) == 'on' and (loc['lost'] or loc['node'] != node.id):
+            return self._begin_recover(node, loc)
         self._advance()
 
     def _advance(self):
@@ -610,6 +744,7 @@ class Patrol(Node):
             self.get_logger().info('推定: ノード %s (確率 %.2f)%s、期待は %d' % (
                 loc['node'], loc['prob'], ' 見失い' if loc['lost'] else '', node.id))
         self.check = None
+        return loc
 
     def _localize(self, res, mode='passive'):
         """目印の見え方で、今いるノードを推定する。記録だけで、走り方は変えない。"""
@@ -627,6 +762,7 @@ class Patrol(Node):
                 est = self.loc.observe(res['seen'], res['not_seen'], res['deltas'], scan)
             else:
                 est = self.loc.estimate()          # フレームが無い (unknown) ときは観測しない
+            self.last_scan = scan
             return {'node': est.node, 'prob': round(est.prob, 3), 'runner_up': est.runner_up,
                     'runner_prob': round(est.runner_prob, 3), 'confident': est.confident,
                     'lost': est.lost, 'correction': est.correction, 'travelled': round(self.loc.travelled, 2),
@@ -666,7 +802,7 @@ class Patrol(Node):
         st = {'state': self.state, 'reason': self.reason, 'speed': float(self.p('speed')),
               'loop': self.loop, 'subgoals': self.subgoals,
               'route': [n for n, _ in self.route], 'idx': self.idx,
-              'target': self.target if self.state in ('running', 'blocked', 'checking') else None,
+              'target': self.target if self.state in ACTIVE else None,
               'dist': round(self.dist, 2) if self.dist is not None else None,
               'front_min': round(guard.min_dist, 2) if guard and guard.min_dist is not None else None,
               'map': self.graph_path, 'nodes': len(self.graph.nodes), 'log': self.log_path}
@@ -686,7 +822,7 @@ def main(args=None):
         pass
     finally:
         # 終了時は止める (走行中だった場合)
-        if node.state in ('running', 'blocked', 'checking') and rclpy.ok():
+        if node.state in ACTIVE and rclpy.ok():
             node._publish(0.0, 0.0)
         node.destroy_node()
         if rclpy.ok():

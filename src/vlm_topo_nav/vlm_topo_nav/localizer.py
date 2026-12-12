@@ -196,6 +196,10 @@ class Localizer:
             return None
         return (round(dx, 3), round(dy, 3))
 
+    def clear_evidence(self) -> None:
+        """これまでの観測を捨てる (観察し直して、全体で推定し直すとき)。"""
+        self.evidence = {i: 1.0 for i in self.g.nodes}
+
     def apply_correction(self, corr: Optional[Tuple[float, float]]) -> None:
         if corr:
             self.offset = (self.offset[0] + corr[0], self.offset[1] + corr[1])
