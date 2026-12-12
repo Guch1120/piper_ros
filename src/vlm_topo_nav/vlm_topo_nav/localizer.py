@@ -332,7 +332,8 @@ class RouteFilter:
             np.add.at(res, dst, wt * row)
         return res
 
-    def observe(self, seen: Sequence[str], not_seen: Sequence[str], scan: Optional[dict] = None) -> RouteEstimate:
+    def observe(self, seen: Sequence[str], not_seen: Sequence[str], scan: Optional[dict] = None,
+                weight: float = 1.0) -> RouteEstimate:
         np = self.np
         like_node = []
         for nid in self.route:
@@ -342,7 +343,7 @@ class RouteFilter:
                 lk *= max(self.rp.scan_floor, scan_likelihood(node.scan, scan, self.lp))
             like_node.append(lk)
         mx = max(like_node) or 1.0
-        like_node = np.array([max(self.rp.like_floor, v / mx) for v in like_node])
+        like_node = np.array([max(self.rp.like_floor, v / mx) for v in like_node]) ** weight   # weight<1: 走りながら何度も観測するとき、同じ証拠を重ねすぎない
         self.b = self.b * like_node[self.near][None, :]
         self._norm()
         return self.estimate()
