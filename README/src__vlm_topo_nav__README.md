@@ -281,9 +281,9 @@ ros2 run vlm_topo_nav patrol_cli
 - **撮影時刻の姿勢**: SAM3 の結果は 0.5 秒ほど遅れる。`/sam3/object_list` の `header.stamp`(撮影時刻)で、odom の姿勢(5 秒分を保持)を補間して引く。目印の deltas もこの姿勢で測る。取れなければ、届いた時刻の姿勢で代用。
 - **床による針路の補正**(`floorguide.py`): `/sam/mask` と `/sam3/objects` の `floor` の id から床の領域を取り、画像の下から列ごとに床が続く高さを測って、「進める方向」と「正面に先まで床が続く割合(`ahead`)」を出す。
   - `floor_steer: log`(既定)は `patrol_*.jsonl` の `floor` に、方向・幅・補正量・実際の指令 `w_cmd` を 1 秒ごとに残すだけ。`apply` で角速度に足す(上限 `floor_max_w` 0.15 rad/s)。`off` で無効。
-  - `floor_camera_yaw`: 走行用のアーム姿勢で、光学軸がロボットの前から何 rad 回っているか(左 +)。**実機で測って入れる**(既定 0)。
+  - カメラの向き(光学軸がロボットの前から何 rad 回っているか)は、`floor_camera_yaw_auto: true`(既定)で、tf(`base_link` → `camera_color_optical_frame`、`joint_states` から `robot_state_publisher` が作る)を毎回引いて出す。`arm_base_offset` の yaw(Kobuki から見たアームの向き)も足す。tf が引けない・光学軸が真上か真下を向いているときは、固定値 `floor_camera_yaw`(既定 0)を使う。ログの `floor` に `camera_yaw_deg` が出る。
   - 床は走行中ずっと SAM3 のプロンプトに入る。
-- 確認: 単体テスト 41 本。偽の odom(滑り 20%)・URG・SAM3(マスク・カメラ情報つき)で 3 ノードの経路を最後まで走り、`localize` と `floor` が jsonl に出ることを確認した。実機は未実行。
+- 確認: 単体テスト 41 本。偽の odom(滑り 20%)・URG・SAM3(マスク・カメラ情報つき)・30° 左を向いたカメラの tf で 3 ノードの経路を最後まで走り、`localize` と `floor` が jsonl に出ることを確認した。実機は未実行。
 
 ## 未実装・今後
 

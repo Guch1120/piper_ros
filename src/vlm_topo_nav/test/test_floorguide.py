@@ -53,3 +53,18 @@ def test_person_blocks_columns():
     m[50:, 35:55] = False
     g = floor_guide(m, fx=100.0)
     assert g.ok and g.ahead_frac < 0.5 and abs(g.bearing) > 0.2   # 左右どちらかの空きへ寄る
+
+
+def test_optical_axis_yaw():
+    from vlm_topo_nav.floorguide import optical_axis_yaw
+    # 光学フレーム (z 前, x 右, y 下) -> base (x 前, y 左, z 上): 回転 = (0.5, -0.5, 0.5, 0.5) の並びで前を向く
+    q_front = (-0.5, 0.5, -0.5, 0.5)
+    assert optical_axis_yaw(*q_front) == pytest.approx(0.0, abs=1e-6)
+    # それを base の z まわりに 30° 回すと、光学軸は左へ 30°
+    h = math.radians(30) / 2
+    qz, qw = math.sin(h), math.cos(h)
+    x, y, z, w = q_front        # q = qz_rot * q_front
+    q = (qw * x - qz * y, qw * y + qz * x, qw * z + qz * w, qw * w - qz * z)
+    assert optical_axis_yaw(*q) == pytest.approx(math.radians(30), abs=1e-6)
+    # 真下を向く: 定まらない
+    assert optical_axis_yaw(0.0, 1.0, 0.0, 0.0) is None

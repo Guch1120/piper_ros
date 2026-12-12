@@ -33,6 +33,7 @@ from nav_msgs.msg import Odometry
 from rcl_interfaces.msg import SetParametersResult
 from rclpy.node import Node
 from rclpy.parameter import Parameter
+from tf2_ros import Buffer, TransformListener
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sam3_bridge.msg import Sam3ObjectArray, StringArray
 from sensor_msgs.msg import CameraInfo, Image, LaserScan
@@ -86,7 +87,9 @@ class Patrol(Node):
             # 床 (SAM3 の floor) による針路の補正。off | log (記録だけ) | apply (角速度に足す)
             'floor_steer': 'log', 'floor_prompt': 'floor', 'floor_mask_topic': '/sam/mask',
             'color_info_topic': '/camera/camera/color/camera_info',
-            'floor_camera_yaw': 0.0,     # 光学軸がロボットの前から回っている角度 [rad] (左 +)。アームを固定した姿勢で測る
+            'floor_camera_yaw': 0.0,     # 光学軸がロボットの前から回っている角度 [rad] (左 +)。tf が引けないときの値
+            'floor_camera_yaw_auto': True,   # tf (joint_states から作られる) でカメラの向きを毎回引く
+            'arm_base_frame': 'base_link', 'camera_frame': 'camera_color_optical_frame',
             'floor_gain': 0.3, 'floor_max_w': 0.15, 'floor_deadband': 0.05, 'floor_reach_frac': 0.35,
             'floor_max_age': 1.5, 'floor_log_sec': 1.0,
             'localize_scan': True,       # 止まったときの LiDAR の形も、ノード推定の観測に使う
@@ -128,6 +131,9 @@ class Patrol(Node):
 
         self.pose = None
         self.poses = pc.PoseBuffer(horizon=5.0, max_gap=float(self.p('frame_max_gap')))
+        self.tf_buffer = Buffer()
+        self.tf_listener = TransformListener(self.tf_buffer, self)
+        self.cam_yaw = None            # (向き [rad], monotonic)。tf から
         self.scan_raw = None           # 直近の LaserScan (止まったときの形の記録に使う)
         self.mask = None               # (ID マスク, 画像の幅, 受信の monotonic)
         self.fx = None                 # 画像の幅 cinfo_w に対する横の焦点距離 [px]
@@ -466,6 +472,26 @@ class Patrol(Node):
         self._publish(v, w)
         self._status()
 
+    def _camera_yaw(self, now):
+        """光学軸がロボットの前から回っている角度 [rad]。tf (joint_states 由来) から。引けなければ固定値。"""
+        fixed = float(self.p('floor_camera_yaw'))
+        if not bool(self.p('floor_camera_yaw_auto')):
+            return fixed
+        if self.cam_yaw is not None and now - self.cam_yaw[1] < 0.5:
+            return self.cam_yaw[0]
+        try:
+            t = self.tf_buffer.lookup_transform(str(self.p('arm_base_frame')), str(self.p('camera_frame')),
+                                                rclpy.time.Time())
+        except Exception:
+            return fixed
+        q = t.transform.rotation
+        yaw = floorguide.optical_axis_yaw(q.x, q.y, q.z, q.w)
+        if yaw is None:
+            return fixed
+        yaw = pc.norm_angle(yaw + float(self.p('arm_base_offset')[2]))   # アームの base_link の取り付けの向き
+        self.cam_yaw = (yaw, now)
+        return yaw
+
     def _floor_steer(self, w, v, now):
         """床の見え方から出した針路の補正。log のときは記録だけで、w は変えない。"""
         mode = str(self.p('floor_steer'))
@@ -475,10 +501,10 @@ class Patrol(Node):
         if now - t > float(self.p('floor_max_age')):
             return w
         corr = floorguide.steer_correction(g, float(self.p('floor_gain')), float(self.p('floor_max_w')),
-                                           float(self.p('floor_deadband')), float(self.p('floor_camera_yaw')))
+                                           float(self.p('floor_deadband')), self._camera_yaw(now))
         if v > 0.0 and now - self.last_floor_log >= float(self.p('floor_log_sec')):
             self.last_floor_log = now
-            self._log('floor', ok=g.ok, bearing_deg=round(math.degrees(g.bearing), 1),
+            self._log('floor', camera_yaw_deg=round(math.degrees(self._camera_yaw(now)), 1), ok=g.ok, bearing_deg=round(math.degrees(g.bearing), 1),
                       width=round(g.width_frac, 2), floor=round(g.floor_frac, 2),
                       ahead=round(g.ahead_frac, 2), correction=round(corr, 3), w_cmd=round(w, 3),
                       applied=(mode == 'apply'), pose=self._pose_dict(), target=self.target)

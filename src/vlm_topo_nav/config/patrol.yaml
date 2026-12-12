@@ -33,7 +33,8 @@ vlm_topo_patrol:
     sam3_list_topic: /sam3/object_list   # 画像の撮影時刻を取る (odom の姿勢を撮影時刻で引くため)
     frame_max_gap: 1.0
     floor_steer: log             # off | log (記録だけ) | apply (角速度に足す)。まず log で実機のログを見る
-    floor_camera_yaw: 0.0        # 光学軸がロボットの前から回っている角度 [rad]
+    floor_camera_yaw_auto: true  # カメラの向きを tf (joint_states 由来: base_link -> camera_color_optical_frame) から毎回引く
+    floor_camera_yaw: 0.0        # tf が引けないときの値 [rad] (光学軸がロボットの前から回っている角度、左 +)
     localize_scan: true
     detect_switch_sec: 1.0
     detect_min_score: 0.3

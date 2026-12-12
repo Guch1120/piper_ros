@@ -88,3 +88,15 @@ def steer_correction(guide: FloorGuide, gain: float = 0.3, max_w: float = 0.15,
     if abs(b) < deadband:
         return 0.0
     return max(-max_w, min(max_w, gain * b))
+
+
+def optical_axis_yaw(qx: float, qy: float, qz: float, qw: float, min_horizontal: float = 0.3) -> Optional[float]:
+    """カメラの姿勢 (親フレーム基準のクォータニオン) から、光学軸 (カメラの z) の水平面での向き [rad] (左 +)。
+
+    光学軸がほぼ真上・真下を向いていて、水平の成分が min_horizontal 未満なら None (向きが定まらない)。
+    """
+    ax = 2.0 * (qx * qz + qw * qy)
+    ay = 2.0 * (qy * qz - qw * qx)
+    if math.hypot(ax, ay) < min_horizontal:
+        return None
+    return math.atan2(ay, ax)
