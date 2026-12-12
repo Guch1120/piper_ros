@@ -39,7 +39,7 @@ from sam3_bridge.msg import Sam3ObjectArray, StringArray
 from sensor_msgs.msg import CameraInfo, Image, LaserScan
 from std_msgs.msg import String
 
-from vlm_topo_nav import floorguide, scanfeat
+from vlm_topo_nav import floorguide, goalseek, scanfeat
 from vlm_topo_nav import patrol_core as pc
 from vlm_topo_nav.localizer import RouteFilter
 from vlm_topo_nav import labeling
@@ -101,6 +101,12 @@ class Patrol(Node):
             'localize_scan': True,       # 止まったときの LiDAR の形も、ノード推定の観測に使う
             'frame_max_gap': 1.0,        # [s] 撮影時刻の姿勢が odom の記録から、これより離れていたら届いた時刻で代用
             'arm_base_offset': [0.0, 0.0, 0.0],
+            # 終点の目印 (ガラス扉など) が見えたら止まる。空なら使わない (終点も odom の距離で止まる)。
+            # odom は滑りで縮むので、距離で止まると手前で止まる。使うときは終点のノードにその目印が要る
+            'goal_landmark': '', 'goal_area_frac': 0.08, 'goal_hits': 3, 'goal_min_progress': 0.6,
+            'goal_creep_speed': 0.2,
+            # 走行距離 (odom) の上限 = 経路の長さ × この倍率。超えたら一時停止 (暴走の歯止め)。0 で無効
+            'max_path_factor': 0.0,
             'control_hz': 10.0,
         }
         for k, v in defaults.items():
@@ -130,9 +136,11 @@ class Patrol(Node):
         self.create_subscription(String, str(self.p('sam3_objects_topic')), self._on_sam3, 5)
         # 画像の撮影時刻 (header.stamp) を取るため。/sam3/objects (JSON) の直前に同じフレームの分が出る
         self.create_subscription(Sam3ObjectArray, str(self.p('sam3_list_topic')), self._on_sam3_list, 5)
+        self.goal_name = str(self.p('goal_landmark')).strip()
+        if str(self.p('floor_steer')) != 'off' or self.goal_name:
+            self.create_subscription(CameraInfo, str(self.p('color_info_topic')), self._on_cinfo, 1)
         if str(self.p('floor_steer')) != 'off':
             self.create_subscription(Image, str(self.p('floor_mask_topic')), self._on_mask, 2)
-            self.create_subscription(CameraInfo, str(self.p('color_info_topic')), self._on_cinfo, 1)
         self.create_subscription(String, '/vlm_topo_nav/nav_cmd', self._on_nav_cmd, 10)
 
         self.pose = None
@@ -146,6 +154,11 @@ class Patrol(Node):
         self.mask = None               # (ID マスク, 画像の幅, 受信の monotonic)
         self.fx = None                 # 画像の幅 cinfo_w に対する横の焦点距離 [px]
         self.cinfo_w = None
+        self.cinfo_h = None
+        self.goal = None               # GoalSeek (終点の目印で止まる)。経路の終点にその目印があるときだけ
+        self.path_start = 0.0          # 経路を始めた時点の path_len
+        self.route_len = 0.0           # 経路の長さ (地図上) [m]
+        self.odom_reached_goal = False
         self.floor = None              # (FloorGuide, monotonic, 撮影時の odom 姿勢)
         self.last_floor_log = 0.0
         self.frame_stamp = None        # 直近の /sam3/object_list の撮影時刻 [s]
@@ -217,7 +230,7 @@ class Patrol(Node):
 
     def _on_cinfo(self, msg):
         if msg.width > 0 and msg.k[0] > 0:
-            self.fx, self.cinfo_w = float(msg.k[0]), int(msg.width)
+            self.fx, self.cinfo_w, self.cinfo_h = float(msg.k[0]), int(msg.width), int(msg.height)
 
     def _on_mask(self, msg):
         if msg.encoding not in ('16UC1', 'mono16') or msg.width == 0:
@@ -258,6 +271,19 @@ class Patrol(Node):
         pose = self.poses.at(self.frame_stamp) if self.frame_stamp is not None else None
         self.floor = (g, time.monotonic(), pose)
 
+    def _update_goal(self, objs):
+        if self.goal is None or self.state != 'running' or not self.cinfo_w:
+            return
+        if self.idx != len(self.route) - 1:
+            return                                   # 終点に向かう区間だけ
+        before = self.goal.state.reached
+        st = self.goal.observe(objs, float(self.cinfo_w * self.cinfo_h), self._progress())
+        if st.frac > 0.0:
+            self._log('goal_seen', frac=round(st.frac, 3), hits=st.hits, progress=round(self._progress(), 2),
+                      path=round(self.path_len - self.path_start, 1), pose=self._pose_dict())
+        if st.reached and not before:
+            self.get_logger().info('終点の「%s」が見えました (画像の %.0f%%): 止まります' % (self.goal_name, 100 * st.frac))
+
     def _on_sam3(self, msg):
         try:
             objs = json.loads(msg.data)
@@ -265,6 +291,7 @@ class Patrol(Node):
             return
         if isinstance(objs, list):
             self._update_floor(objs)
+            self._update_goal(objs)
         c = self.check
         if c is None or self.pose is None:
             return
@@ -379,9 +406,34 @@ class Patrol(Node):
             except Exception as e:   # 推定の不具合で走行を止めない
                 self.get_logger().warning('RouteFilter を作れません: %s' % e)
 
+    def _new_goal(self):
+        """経路の終点の目印で止まる仕組みと、走行距離の上限の起点を作り直す。"""
+        self.path_start = self.path_len
+        self.odom_reached_goal = False
+        pts = [self.pose[0]] + [self.graph.nodes[n].pose for n, _ in self.route] if self.pose else []
+        self.route_len = sum(a.distance_to(b) for a, b in zip(pts, pts[1:]))
+        self.goal = None
+        if not self.goal_name or not self.route:
+            return
+        last = self.graph.nodes[self.route[-1][0]]
+        key = labeling.normalize_name(self.goal_name)
+        if not any(labeling.normalize_name(lm.name) == key for lm in last.landmarks):
+            self.get_logger().warning('終点のノード %d に目印「%s」がありません: 終点も odom の距離で止まります'
+                                      % (last.id, self.goal_name))
+            return
+        self.goal = goalseek.GoalSeek(
+            self.goal_name, area_frac=float(self.p('goal_area_frac')), hits=int(self.p('goal_hits')),
+            min_progress=float(self.p('goal_min_progress')), min_score=float(self.p('detect_min_score')))
+        self.get_logger().info('終点では「%s」が画像の %.0f%% 以上で %d 回続けて見えたら止まります'
+                               % (self.goal_name, 100 * self.goal.area_frac, self.goal.need_hits))
+
+    def _progress(self):
+        return (self.path_len - self.path_start) / max(self.route_len, 1.0)
+
     def _begin(self, route, event, goals):
         self.route, self.idx = route, 0
         self._new_filter()
+        self._new_goal()
         self.v_prev = 0.0
         self.blocked_since = self.clear_since = None
         self.best_dist, self.t_improve = None, time.monotonic()
@@ -453,10 +505,33 @@ class Patrol(Node):
         if self.idx > 0:
             pn = self.graph.nodes[self.route[self.idx - 1][0]].pose
             prev = (pn.x, pn.y)
-        v, w, dist, err = pc.follow_cmd(pose, target, float(self.p('speed')), is_sub, self.follow_cfg)
+        cap = float(self.p('max_path_factor'))
+        if cap > 0.0 and self.path_len - self.path_start > cap * self.route_len:
+            return self._pause('走行距離が経路の %.1f 倍 (%.0f m) を超えました (滑り・迷走?)'
+                               % (cap, cap * self.route_len), publish_zero=True)
+        seeking = self.goal is not None and self.idx == len(self.route) - 1
+        if seeking:
+            if self.goal.state.reached:
+                self._publish(0.0, 0.0)
+                return self._finish('done', '終点の「%s」が見えたので止まりました (走行 %.1f m、地図の経路 %.1f m)' % (
+                    self.goal_name, self.path_len - self.path_start, self.route_len))
+            # 終点のノードに odom で着いても止まらない。見えるまで同じ向きに進み続ける (距離の上限まで)
+            prevs = [(self.graph.nodes[n].pose.x, self.graph.nodes[n].pose.y)
+                     for n, _ in reversed(self.route[:self.idx])]
+            target = goalseek.extended_target(prevs, target, node.pose.yaw, max(cap, 1.6) * self.route_len)
+            if not self.odom_reached_goal and math.hypot(pose.x - node.pose.x, pose.y - node.pose.y) < \
+                    float(self.p('arrive_radius_subgoal')):
+                self.odom_reached_goal = True
+                self._log('odom_reached_goal_node', node=node_id, progress=round(self._progress(), 2),
+                          pose=self._pose_dict())
+                self.get_logger().info('odom 上は終点に着きましたが、「%s」が見えるまで進みます' % self.goal_name)
+        v, w, dist, err = pc.follow_cmd(pose, target, float(self.p('speed')), is_sub and not seeking,
+                                        self.follow_cfg)
+        if seeking and self.goal.state.near:
+            v = min(v, float(self.p('goal_creep_speed')))    # ガラスは LiDAR に映りにくい。見えたらゆっくり
         self.dist, self.target = dist, node_id
         radius = float(self.p('arrive_radius_subgoal' if is_sub else 'arrive_radius'))
-        if dist < radius or (not is_sub and pc.passed_node(pose, target, prev)):
+        if not seeking and (dist < radius or (not is_sub and pc.passed_node(pose, target, prev))):
             return self._arrive(node_id, is_sub, now)
         # 目標に近づいているか
         if self.best_dist is None or dist < self.best_dist - 0.1:
@@ -717,6 +792,7 @@ class Patrol(Node):
                 self._log('loop_again', route=[n for n, _ in route])
                 self.route, self.idx, self.sub_done = route, 0, 0
                 self._new_filter()
+                self._new_goal()
                 self.get_logger().info('巡回を続けます: 経路 %s' % [n for n, _ in route])
             else:
                 return self._finish('done', '全サブゴールに着きました')
@@ -739,6 +815,9 @@ class Patrol(Node):
             fp = str(self.p('floor_prompt'))
             if labeling.normalize_name(fp) not in [labeling.normalize_name(x) for x in prompts]:
                 prompts.append(fp)               # 床は走行中ずっと見る
+        if self.goal is not None and labeling.normalize_name(self.goal_name) not in \
+                [labeling.normalize_name(x) for x in prompts]:
+            prompts.append(self.goal_name)           # 終点の目印は、終点に向かう間ずっと探す
         if prompts:
             self.prompts_pub.publish(StringArray(data=prompts))
         if str(self.p('check_landmarks')) == 'off' or not names:
