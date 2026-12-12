@@ -117,6 +117,46 @@ def passed_node(pose: Pose2D, node: Tuple[float, float], prev: Optional[Tuple[fl
     return (pose.x - node[0]) * sx + (pose.y - node[1]) * sy > 0.0
 
 
+# ---------------------------------------------------------------- 時刻付きの姿勢
+class PoseBuffer:
+    """odom の姿勢を時刻付きで数秒分持ち、画像の撮影時刻の姿勢を補間して返す。
+
+    SAM3 は結果が 0.5 秒ほど遅れて届く。届いた時刻の姿勢を使うと、走行中は 25 cm ほど古い画像に
+    新しい姿勢を掛けることになる。odom は短時間の相対移動なら信用できるので、撮影時刻の姿勢を引く。
+    """
+
+    def __init__(self, horizon: float = 5.0, max_gap: float = 1.0):
+        self.horizon, self.max_gap = horizon, max_gap
+        self.buf: deque = deque()          # (t, Pose2D)。t は昇順
+
+    def add(self, t: float, pose: Pose2D) -> None:
+        if self.buf and t < self.buf[-1][0]:
+            return                          # 時刻が戻った (古いメッセージ) ものは捨てる
+        self.buf.append((t, pose))
+        while self.buf and t - self.buf[0][0] > self.horizon:
+            self.buf.popleft()
+
+    def at(self, t: float) -> Optional[Pose2D]:
+        """時刻 t の姿勢。範囲外で、一番近い記録が max_gap 秒より離れていれば None。"""
+        if not self.buf:
+            return None
+        first, last = self.buf[0], self.buf[-1]
+        if t <= first[0]:
+            return first[1] if first[0] - t <= self.max_gap else None
+        if t >= last[0]:
+            return last[1] if t - last[0] <= self.max_gap else None
+        prev = first
+        for cur in self.buf:
+            if cur[0] >= t:
+                span = cur[0] - prev[0]
+                k = 0.0 if span <= 1e-9 else (t - prev[0]) / span
+                a, b = prev[1], cur[1]
+                return Pose2D(a.x + k * (b.x - a.x), a.y + k * (b.y - a.y),
+                              norm_angle(a.yaw + k * norm_angle(b.yaw - a.yaw)))
+            prev = cur
+        return last[1]
+
+
 # ---------------------------------------------------------------- keyop の割り込み
 class OwnCmdTracker:
     """自分が出した速度指令を覚えておき、同じトピックに流れた他の指令 (keyop) を見分ける。

@@ -89,9 +89,6 @@ class PatrolCli(Node):
             print('%4d  (%6.1f, %6.1f)  %-22s  %s' % (nid, node.pose.x, node.pose.y,
                                                       node.place[:22] or '?', ', '.join(names)))
             n += 1
-            if n >= 60:
-                print('... (60 件まで。絞るには list <文字>)', flush=True)
-                break
         print('%d / %d ノード' % (n, len(g.nodes)), flush=True)
 
 

@@ -26,6 +26,7 @@ import os
 import time
 from datetime import datetime
 
+import numpy as np
 import rclpy
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
@@ -33,11 +34,14 @@ from rcl_interfaces.msg import SetParametersResult
 from rclpy.node import Node
 from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
-from sam3_bridge.msg import StringArray
-from sensor_msgs.msg import LaserScan
+from sam3_bridge.msg import Sam3ObjectArray, StringArray
+from sensor_msgs.msg import CameraInfo, Image, LaserScan
 from std_msgs.msg import String
 
+from vlm_topo_nav import floorguide, scanfeat
 from vlm_topo_nav import patrol_core as pc
+from vlm_topo_nav.localizer import Localizer
+from vlm_topo_nav import labeling
 from vlm_topo_nav.graph import Pose2D, TopoGraph, yaw_from_quat
 
 
@@ -78,6 +82,15 @@ class Patrol(Node):
             'detect_min_score': 0.3,
             'sam3_prompts_topic': '/object_name_list',
             'sam3_objects_topic': '/sam3/objects',
+            'sam3_list_topic': '/sam3/object_list',   # 撮影時刻 (header.stamp) を取る
+            # 床 (SAM3 の floor) による針路の補正。off | log (記録だけ) | apply (角速度に足す)
+            'floor_steer': 'log', 'floor_prompt': 'floor', 'floor_mask_topic': '/sam/mask',
+            'color_info_topic': '/camera/camera/color/camera_info',
+            'floor_camera_yaw': 0.0,     # 光学軸がロボットの前から回っている角度 [rad] (左 +)。アームを固定した姿勢で測る
+            'floor_gain': 0.3, 'floor_max_w': 0.15, 'floor_deadband': 0.05, 'floor_reach_frac': 0.35,
+            'floor_max_age': 1.5, 'floor_log_sec': 1.0,
+            'localize_scan': True,       # 止まったときの LiDAR の形も、ノード推定の観測に使う
+            'frame_max_gap': 1.0,        # [s] 撮影時刻の姿勢が odom の記録から、これより離れていたら届いた時刻で代用
             'arm_base_offset': [0.0, 0.0, 0.0],
             'control_hz': 10.0,
         }
@@ -106,9 +119,22 @@ class Patrol(Node):
                                  qos_profile_sensor_data)
         self.create_subscription(Twist, str(self.p('cmd_vel_topic')), self._on_cmd_vel, 10)
         self.create_subscription(String, str(self.p('sam3_objects_topic')), self._on_sam3, 5)
+        # 画像の撮影時刻 (header.stamp) を取るため。/sam3/objects (JSON) の直前に同じフレームの分が出る
+        self.create_subscription(Sam3ObjectArray, str(self.p('sam3_list_topic')), self._on_sam3_list, 5)
+        if str(self.p('floor_steer')) != 'off':
+            self.create_subscription(Image, str(self.p('floor_mask_topic')), self._on_mask, 2)
+            self.create_subscription(CameraInfo, str(self.p('color_info_topic')), self._on_cinfo, 1)
         self.create_subscription(String, '/vlm_topo_nav/nav_cmd', self._on_nav_cmd, 10)
 
         self.pose = None
+        self.poses = pc.PoseBuffer(horizon=5.0, max_gap=float(self.p('frame_max_gap')))
+        self.scan_raw = None           # 直近の LaserScan (止まったときの形の記録に使う)
+        self.mask = None               # (ID マスク, 画像の幅, 受信の monotonic)
+        self.fx = None                 # 画像の幅 cinfo_w に対する横の焦点距離 [px]
+        self.cinfo_w = None
+        self.floor = None              # (FloorGuide, monotonic, 撮影時の odom 姿勢)
+        self.last_floor_log = 0.0
+        self.frame_stamp = None        # 直近の /sam3/object_list の撮影時刻 [s]
         self.guard = None              # (GuardResult, monotonic)
         self.tracker = pc.OwnCmdTracker()
         self.state, self.reason = 'idle', ''
@@ -120,6 +146,7 @@ class Patrol(Node):
         self.clear_since = None
         self.best_dist, self.t_improve = None, 0.0
         self.check = None              # 目印の確認中の情報
+        self.loc = Localizer(self.graph)   # ノードの推定 (今は記録だけ。走り方は変えない)
         self.last_status = 0.0
         self.last_tick = time.monotonic()
         self.dist, self.target = None, None
@@ -163,10 +190,24 @@ class Patrol(Node):
     # ------------------------------------------------------------ callbacks
     def _on_odom(self, msg):
         q = msg.pose.pose.orientation
-        self.pose = (Pose2D(msg.pose.pose.position.x, msg.pose.pose.position.y,
-                            yaw_from_quat(q.x, q.y, q.z, q.w)), time.monotonic())
+        pose = Pose2D(msg.pose.pose.position.x, msg.pose.pose.position.y,
+                      yaw_from_quat(q.x, q.y, q.z, q.w))
+        self.pose = (pose, time.monotonic())
+        self.poses.add(msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9, pose)
+
+    def _on_cinfo(self, msg):
+        if msg.width > 0 and msg.k[0] > 0:
+            self.fx, self.cinfo_w = float(msg.k[0]), int(msg.width)
+
+    def _on_mask(self, msg):
+        if msg.encoding not in ('16UC1', 'mono16') or msg.width == 0:
+            return
+        dt = np.dtype('>u2' if msg.is_bigendian else '<u2')
+        arr = np.frombuffer(bytes(msg.data), dtype=dt).reshape(msg.height, msg.step // 2)[:, :msg.width]
+        self.mask = (arr[::2, ::2], msg.width, time.monotonic())     # 計算を軽くするため間引く
 
     def _on_scan(self, msg):
+        self.scan_raw = (list(msg.ranges), msg.angle_min, msg.angle_increment, msg.range_min, msg.range_max)
         res = self.guard_cfg.evaluate(msg.ranges, msg.angle_min, msg.angle_increment,
                                       msg.range_min, msg.range_max)
         self.guard = (res, time.monotonic())
@@ -177,19 +218,43 @@ class Patrol(Node):
         if not self.tracker.is_own(msg.linear.x, msg.angular.z, time.monotonic()):
             self._pause('keyop の操作を検出しました', publish_zero=True)
 
+    def _on_sam3_list(self, msg):
+        self.frame_stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+
+    def _update_floor(self, objs):
+        """/sam/mask (直前に同じフレームの分が届く) の床の領域から、進める方向を出す。"""
+        if str(self.p('floor_steer')) == 'off' or self.mask is None or self.fx is None:
+            return
+        arr, w, t = self.mask
+        if time.monotonic() - t > 1.0:
+            return
+        fname = labeling.normalize_name(str(self.p('floor_prompt')))
+        ids = [int(o['id']) for o in objs if labeling.normalize_name(o.get('prompt', '')) == fname and 'id' in o]
+        if not ids:
+            self.floor = (floorguide.FloorGuide(False), time.monotonic(), None)
+            return
+        fx = self.fx * (w / float(self.cinfo_w)) / 2.0           # 間引き (1/2) と画像の大きさの違いを反映
+        g = floorguide.floor_guide(np.isin(arr, ids), fx, reach_frac=float(self.p('floor_reach_frac')))
+        pose = self.poses.at(self.frame_stamp) if self.frame_stamp is not None else None
+        self.floor = (g, time.monotonic(), pose)
+
     def _on_sam3(self, msg):
+        try:
+            objs = json.loads(msg.data)
+        except json.JSONDecodeError:
+            return
+        if isinstance(objs, list):
+            self._update_floor(objs)
         c = self.check
         if c is None or self.pose is None:
             return
         now = time.monotonic()
         if now < c['t_from']:
             return
-        try:
-            objs = json.loads(msg.data)
-        except json.JSONDecodeError:
-            return
         if isinstance(objs, list):
-            c['frames'].append((self.pose[0], objs))
+            # 撮影時刻の姿勢を使う (取れなければ、届いた時刻の姿勢で代用)
+            pose = self.poses.at(self.frame_stamp) if self.frame_stamp is not None else None
+            c['frames'].append((pose or self.pose[0], objs))
 
     def _on_nav_cmd(self, msg):
         toks = pc.parse_tokens(msg.data)
@@ -266,6 +331,7 @@ class Patrol(Node):
         if err:
             return self._error(err)
         self.subgoals, self.sub_done = goals, 0
+        self.loc.reset(self.pose[0])
         self._begin(route, 'go', goals=goals)
 
     def _resume(self):
@@ -393,11 +459,32 @@ class Patrol(Node):
             self.state, self.reason = 'running', ''
             self.blocked_since = self.clear_since = None
             self.best_dist, self.t_improve = dist, now
+        w = self._floor_steer(w, v, now)
         # 加速は緩やかに、減速・停止は即時
         v = min(v, self.v_prev + float(self.p('accel')) * dt)
         self.v_prev = v
         self._publish(v, w)
         self._status()
+
+    def _floor_steer(self, w, v, now):
+        """床の見え方から出した針路の補正。log のときは記録だけで、w は変えない。"""
+        mode = str(self.p('floor_steer'))
+        if mode == 'off' or self.floor is None:
+            return w
+        g, t, _ = self.floor
+        if now - t > float(self.p('floor_max_age')):
+            return w
+        corr = floorguide.steer_correction(g, float(self.p('floor_gain')), float(self.p('floor_max_w')),
+                                           float(self.p('floor_deadband')), float(self.p('floor_camera_yaw')))
+        if v > 0.0 and now - self.last_floor_log >= float(self.p('floor_log_sec')):
+            self.last_floor_log = now
+            self._log('floor', ok=g.ok, bearing_deg=round(math.degrees(g.bearing), 1),
+                      width=round(g.width_frac, 2), floor=round(g.floor_frac, 2),
+                      ahead=round(g.ahead_frac, 2), correction=round(corr, 3), w_cmd=round(w, 3),
+                      applied=(mode == 'apply'), pose=self._pose_dict(), target=self.target)
+        if mode == 'apply' and v > 0.0:
+            return w + corr
+        return w
 
     def _arrive(self, node_id, is_sub, now):
         node = self.graph.nodes[node_id]
@@ -467,10 +554,16 @@ class Patrol(Node):
         for lm in node.landmarks:
             if lm.name not in names:
                 names.append(lm.name)
+        prompts = list(names)
+        if str(self.p('floor_steer')) != 'off':
+            fp = str(self.p('floor_prompt'))
+            if labeling.normalize_name(fp) not in [labeling.normalize_name(x) for x in prompts]:
+                prompts.append(fp)               # 床は走行中ずっと見る
+        if prompts:
+            self.prompts_pub.publish(StringArray(data=prompts))
         if str(self.p('check_landmarks')) == 'off' or not names:
             self.check = None
             return
-        self.prompts_pub.publish(StringArray(data=names))
         self.check = {'node': node_id, 't_from': time.monotonic() + float(self.p('detect_switch_sec')),
                       'frames': [], 'names': names}
 
@@ -478,15 +571,43 @@ class Patrol(Node):
         c = self.check
         offset = tuple(float(v) for v in self.p('arm_base_offset'))
         res = pc.evaluate_landmarks(node, c['frames'], offset, float(self.p('detect_min_score')))
+        loc = self._localize(res, mode)
         self._log('node_reached', node=node.id, subgoal=(mode == 'stopped'), mode=mode,
-                  arrival_error=round(arrival_error, 3), pose=self._pose_dict(), **res)
+                  arrival_error=round(arrival_error, 3), pose=self._pose_dict(), localize=loc, **res)
         text = '目印 [%s] 見えた: %s / 見えず: %s / 不明: %s' % (
             mode, ', '.join(res['seen']) or '-', ', '.join(res['not_seen']) or '-',
             ', '.join(res['unknown']) or '-')
         if res['deltas']:
             text += ' / 位置のずれ: ' + ', '.join('%s %.2f m' % (n, d[2]) for n, d in res['deltas'].items())
         self.get_logger().info('ノード %d: %s (フレーム %d)' % (node.id, text, res['frames']))
+        if loc:
+            self.get_logger().info('推定: ノード %s (確率 %.2f)%s、期待は %d' % (
+                loc['node'], loc['prob'], ' 見失い' if loc['lost'] else '', node.id))
         self.check = None
+
+    def _localize(self, res, mode='passive'):
+        """目印の見え方で、今いるノードを推定する。記録だけで、走り方は変えない。"""
+        try:
+            if self.pose is None:
+                return None
+            if self.loc.last_pose is None:
+                self.loc.reset(self.pose[0])
+            self.loc.move(self.pose[0])
+            scan = None
+            if mode == 'stopped' and bool(self.p('localize_scan')) and self.scan_raw is not None:
+                r, amin, inc, rmin, rmax = self.scan_raw     # 止まっているときだけ (人や動く物の影響を減らす)
+                scan = scanfeat.scan_summary(r, amin, inc, rmin, rmax, float(self.p('scan_yaw_offset')))
+            if res['seen'] or res['not_seen'] or scan:
+                est = self.loc.observe(res['seen'], res['not_seen'], res['deltas'], scan)
+            else:
+                est = self.loc.estimate()          # フレームが無い (unknown) ときは観測しない
+            return {'node': est.node, 'prob': round(est.prob, 3), 'runner_up': est.runner_up,
+                    'runner_prob': round(est.runner_prob, 3), 'confident': est.confident,
+                    'lost': est.lost, 'correction': est.correction, 'travelled': round(self.loc.travelled, 2),
+                    'belief': est.belief}
+        except Exception as e:   # 推定の不具合で走行を止めない
+            self.get_logger().warning('localize failed: %s' % e)
+            return None
 
     # ------------------------------------------------------------ 出力
     def _publish(self, v, w):

@@ -30,6 +30,11 @@ vlm_topo_patrol:
     check_landmarks: stopped+passive   # off | stopped | stopped+passive
     stop_check_frames: 4
     check_timeout: 8.0
+    sam3_list_topic: /sam3/object_list   # 画像の撮影時刻を取る (odom の姿勢を撮影時刻で引くため)
+    frame_max_gap: 1.0
+    floor_steer: log             # off | log (記録だけ) | apply (角速度に足す)。まず log で実機のログを見る
+    floor_camera_yaw: 0.0        # 光学軸がロボットの前から回っている角度 [rad]
+    localize_scan: true
     detect_switch_sec: 1.0
     detect_min_score: 0.3
     arm_base_offset: [0.0, 0.0, 0.0]   # map_builder と同じ値にする

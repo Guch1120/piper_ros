@@ -150,3 +150,22 @@ def test_evaluate_landmarks():
     assert r['seen'] == [] and set(r['not_seen']) == {'door', 'fire extinguisher'}
     r = pc.evaluate_landmarks(node, [])
     assert r['unknown'] == ['door', 'fire extinguisher'] and r['not_seen'] == []
+
+
+def test_pose_buffer_interpolates_capture_time():
+    b = pc.PoseBuffer(horizon=5.0, max_gap=1.0)
+    for i in range(11):                               # 0.5 m/s で 1 秒、10 Hz
+        b.add(100.0 + 0.1 * i, Pose2D(0.05 * i, 0.0, 0.0))
+    p = b.at(100.55)                                  # 撮影は 0.45 秒前
+    assert p.x == pytest.approx(0.275, abs=1e-6)
+    assert b.at(99.5) is not None and b.at(99.5).x == 0.0     # 範囲の外でも max_gap 以内なら端の値
+    assert b.at(98.0) is None and b.at(105.0) is None         # 離れすぎなら使わない
+
+
+def test_pose_buffer_yaw_wraps_and_drops_old():
+    b = pc.PoseBuffer(horizon=1.0)
+    b.add(0.0, Pose2D(0, 0, math.radians(170)))
+    b.add(1.0, Pose2D(0, 0, math.radians(-170)))
+    assert abs(math.degrees(abs(b.at(0.5).yaw))) == pytest.approx(180.0, abs=1e-6)
+    b.add(5.0, Pose2D(1, 0, 0))
+    assert len(b.buf) == 1

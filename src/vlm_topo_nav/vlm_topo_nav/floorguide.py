@@ -1,0 +1,90 @@
+"""ROS 非依存: SAM3 の床 (floor) の領域から、進める方向と幅を出す。
+
+遅れのある (0.5 秒) 画像から出すので、直接の速度指令には使わず、針路を少し補正する手がかりにする。
+カメラの光学軸まわりの角度 (左 +) で返す。ロボットの前との関係 (アームの姿勢) は呼ぶ側で足す。
+
+考え方: 画像の下端から上へ、列ごとに「床が続く高さ」を測る。遠くまで床が続く列が多い方向へ進める。
+  reach_frac  下端から画像の高さのこの割合まで床が続く列を「先まで進める列」とする
+  最大の連続した「進める列」の塊の中心を、進める方向とする (中央に近い塊を優先)
+"""
+import math
+from dataclasses import dataclass
+from typing import Optional
+
+import numpy as np
+
+
+@dataclass
+class FloorGuide:
+    ok: bool                      # 床が十分見えて、進める塊があるか
+    bearing: float = 0.0          # 進める方向 [rad]、左 +。ok でなければ 0
+    width_frac: float = 0.0       # 進める塊の幅 / 画像の幅
+    floor_frac: float = 0.0       # 画像に占める床の割合
+    ahead_frac: float = 0.0       # 正面 (中央 1/3) の列のうち、先まで床が続く割合 (小さい = 行き止まり・段差)
+
+
+def floor_guide(floor: np.ndarray, fx: float, cx: Optional[float] = None, reach_frac: float = 0.35,
+                min_floor_frac: float = 0.05, min_width_frac: float = 0.12,
+                gap_cols: int = 3) -> FloorGuide:
+    """floor: 真偽 (H, W) の床の領域 (画像の上が上)。fx: 横の焦点距離 [px]。"""
+    f = np.asarray(floor, dtype=bool)
+    if f.ndim != 2 or f.size == 0:
+        return FloorGuide(False)
+    h, w = f.shape
+    cx = (w - 1) / 2.0 if cx is None else cx
+    frac = float(f.mean())
+    # 列ごとに、下端から続く床の高さ (行数)
+    run = np.zeros(w, dtype=int)
+    alive = np.ones(w, dtype=bool)
+    for r in range(h - 1, -1, -1):
+        alive &= f[r]
+        if not alive.any():
+            break
+        run += alive
+    reach = run >= int(reach_frac * h)
+    mid = reach[w // 3: w - w // 3]
+    ahead = float(mid.mean()) if mid.size else 0.0
+    if frac < min_floor_frac or not reach.any():
+        return FloorGuide(False, 0.0, 0.0, frac, ahead)
+    # 連続した塊 (gap_cols 以下の穴はつなぐ)
+    blobs, start, miss = [], None, 0
+    for i in range(w):
+        if reach[i]:
+            if start is None:
+                start = i
+            last, miss = i, 0
+        elif start is not None:
+            miss += 1
+            if miss > gap_cols:
+                blobs.append((start, last))
+                start, miss = None, 0
+    if start is not None:
+        blobs.append((start, last))
+    best = None
+    for a, b in blobs:
+        width = (b - a + 1) / w
+        if width < min_width_frac:
+            continue
+        centre = (a + b) / 2.0
+        score = width - 0.5 * abs(centre - cx) / w        # 広くて、中央に近いほどよい
+        if best is None or score > best[0]:
+            best = (score, centre, width)
+    if best is None:
+        return FloorGuide(False, 0.0, 0.0, frac, ahead)
+    _, centre, width = best
+    return FloorGuide(True, math.atan2(cx - centre, fx), width, frac, ahead)
+
+
+def steer_correction(guide: FloorGuide, gain: float = 0.3, max_w: float = 0.15,
+                     deadband: float = 0.05, camera_yaw: float = 0.0) -> float:
+    """床の進める方向から、角速度の補正 [rad/s] (左 +)。小さな上限つき。
+
+    camera_yaw: カメラの光学軸がロボットの前から回っている角度 [rad] (左 +)。
+    床が見えなかったり進める塊が無いときは 0 (補正しない)。
+    """
+    if not guide.ok:
+        return 0.0
+    b = guide.bearing + camera_yaw
+    if abs(b) < deadband:
+        return 0.0
+    return max(-max_w, min(max_w, gain * b))
