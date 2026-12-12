@@ -20,7 +20,7 @@ class GoalState:
 
 
 class GoalSeek:
-    def __init__(self, name: str, area_frac: float = 0.08, hits: int = 3, min_progress: float = 0.6,
+    def __init__(self, name: str, area_frac: float = 0.14, hits: int = 3, min_progress: float = 0.6,
                  min_score: float = 0.3, near_ratio: float = 0.5, miss_tolerance: int = 2):
         self.name = labeling.normalize_name(name)
         self.area_frac, self.need_hits, self.min_progress = area_frac, hits, min_progress

@@ -42,7 +42,7 @@ vlm_topo_patrol:
     control_hz: 10.0
     # 終点の目印で止まる。滑りで odom は縮むので、終点では距離でなく「見えたもの」で止まる (空なら無効)
     goal_landmark: ""            # 例: door。終点のノードにその目印が要る
-    goal_area_frac: 0.08         # 目印が画像に占める割合がこれ以上で「近い」(扉ごとに実測して決める。ログの goal_seen を見る)
+    goal_area_frac: 0.14         # 目印が画像に占める割合 (1 つの検出の面積)。lab3f の扉: ノード 17 で 8%、ノード 18 (扉の 1.5 m 手前) で 16〜29%。扉ごとに実測して決める (ログの goal_seen)
     goal_hits: 3
     goal_min_progress: 0.6       # 経路の odom 上の進みがこれ未満のうちの検出は数えない (似た物の誤検出)
     goal_creep_speed: 0.2        # 近いと見えてからの速さ (ガラスは LiDAR に映りにくい)

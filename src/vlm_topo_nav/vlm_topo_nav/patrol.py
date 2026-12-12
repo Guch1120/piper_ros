@@ -103,7 +103,7 @@ class Patrol(Node):
             'arm_base_offset': [0.0, 0.0, 0.0],
             # 終点の目印 (ガラス扉など) が見えたら止まる。空なら使わない (終点も odom の距離で止まる)。
             # odom は滑りで縮むので、距離で止まると手前で止まる。使うときは終点のノードにその目印が要る
-            'goal_landmark': '', 'goal_area_frac': 0.08, 'goal_hits': 3, 'goal_min_progress': 0.6,
+            'goal_landmark': '', 'goal_area_frac': 0.14, 'goal_hits': 3, 'goal_min_progress': 0.6,
             'goal_creep_speed': 0.2,
             # 走行距離 (odom) の上限 = 経路の長さ × この倍率。超えたら一時停止 (暴走の歯止め)。0 で無効
             'max_path_factor': 0.0,
