@@ -5,14 +5,15 @@ vlm_agent:
     mode: confirm                # dry_run | confirm | auto
     image_topic: /camera/camera/color/image_raw
     image_topic_type: auto
-    # カメラと指先の位置関係は tf (link6 -> camera_color_optical_frame / tcp) の実測 (2026-11-29)
+    # カメラと指先の位置関係は piper_macro.xacro のカメラ取付 (2026-12-12 に roll/pitch と xyz を再校正) から計算
+    # 指先 (tcp_offset 0.1358) はカメラ光学フレームで 右 3.6cm / 下 5.3cm / 前 11.6cm
     robot_description: >-
       The robot is a 6-DoF arm with a parallel gripper mounted on a mobile base.
       The camera is mounted on the gripper (wrist camera), so the view moves with the hand,
-      and the fingers point in nearly the same direction as the camera.
-      The camera is NOT at the fingertips: it is about 7 cm behind them and about 4 cm above
-      and 3 cm to the left of the fingers, so the fingertips are at the bottom-right corner
-      of the image or just outside it. An object near the image center is not exactly in
+      and the camera is tilted about 35 degrees toward the fingers so that the fingertips are visible.
+      The camera is NOT at the fingertips: the fingertips are about 12 cm in front of the camera,
+      5 cm below and 4 cm to the right of its optical axis, so they appear at the bottom-right
+      corner of the image or just outside it. An object near the image center is not exactly in
       line with the fingers when it is close. To bring the fingertips to an object, use
       approach (it uses the 3D position and corrects this offset), not move_hand.
     max_steps: 20
