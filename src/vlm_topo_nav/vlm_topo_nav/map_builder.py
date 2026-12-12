@@ -135,6 +135,7 @@ class MapBuilder(Node):
         self.manual_odom = str(self.p('odom_mode')) == 'manual'
         self.auto = bool(self.p('auto_capture')) and not self.manual_odom
         self.hand_pose = Pose2D(0.0, 0.0, 0.0)     # 人力 odom の今の姿勢 (manual のとき)
+        self.pending_ops = []                      # 前の記録から入力された動き ([['t', 度], ['d', m]])
         self.current = None            # 今いる (最後に記録 / 再訪した) ノード id
         self.last_pose = None          # そのときの姿勢 (自動記録の距離の基準)
         if self.manual_odom and self.graph.nodes:     # 続きから: 最後のノードの姿勢から人力 odom を始める
@@ -244,6 +245,7 @@ class MapBuilder(Node):
                         self.get_logger().warning('記録中です。距離・回転の入力は無視します (終わってからもう一度)')
                         return
                     self.hand_pose = handodom.apply_ops(self.hand_pose, [(str(k), float(v)) for k, v in ops])
+                    self.pending_ops.extend([str(k), float(v)] for k, v in ops)
                     self.odom = (self.hand_pose, 0.0, 0.0, time.monotonic())
                 self.get_logger().info('人力 odom: %s -> (%.2f, %.2f, %.0f°)' % (
                     handodom.ops_text(ops), self.hand_pose.x, self.hand_pose.y, math.degrees(self.hand_pose.yaw)))
@@ -395,7 +397,9 @@ class MapBuilder(Node):
         with self.lock:
             node = self.graph.add_node(pose, trigger=trigger, place=place, description=desc,
                                        landmarks=landmarks, not_found=missing, floor_ratio=fr,
-                                       image=image_rel, vlm_reply=reply, signs=signs, scan=scan)
+                                       image=image_rel, vlm_reply=reply, signs=signs, scan=scan,
+                                       hand_ops=list(self.pending_ops) if self.manual_odom else [])
+            self.pending_ops = []
             prev = self.current
             if prev is not None:
                 self.graph.connect(prev, node.id)
@@ -408,7 +412,12 @@ class MapBuilder(Node):
             'signs=%s scan=%s'
             % (node.id, trigger, pose.x, pose.y, math.degrees(pose.yaw), place, summary,
                missing or '-', fr, signs or '-', _scan_text(scan)))
-        self._status('saved', node=node.id, place=place, landmarks=[lm.name for lm in landmarks],
+        prev_node = self.graph.nodes.get(prev) if prev is not None else None
+        same_pose = bool(self.manual_odom and prev_node is not None
+                         and prev_node.pose.distance_to(node.pose) < 0.01)
+        if same_pose:
+            self.get_logger().warning('node %d は node %d と同じ位置です (距離 d を入力しましたか?)' % (node.id, prev))
+        self._status('saved', same_pose=same_pose, node=node.id, place=place, landmarks=[lm.name for lm in landmarks],
                      not_found=missing, floor_ratio=fr, connected_to=prev, signs=signs,
                      scan=_scan_text(scan))
 

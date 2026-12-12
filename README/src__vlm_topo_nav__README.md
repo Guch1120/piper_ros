@@ -219,6 +219,40 @@ builder_cli の入力(操作は書いた順に適用する。残りの文章は 
 - **入力した距離を取り消す操作はまだありません。** 間違えたら、`graph.json` を直すか、その地点から作り直してください。
 - 距離の誤差は、そのままノードの位置の誤差になります。誤差は積み上がるので、遠いノードほど地図の絶対位置はあてになりません(つながりと目印は、それでも使えます)。
 - **この地図で patrol を走らせるとき**: Kobuki の odom は電源を入れた位置が原点です。最初のノード(または `go` の出発点に一番近いノード)で、地図を作ったときと同じ向きに置いてから Kobuki を起動してください。odom と地図の座標が合わないと、`max_start_dist` で止まります。
+- `l 45` は左へ 45°、`r 45` は右へ 45° です(`t 45` / `t -45` と同じ)。`t` の符号を間違えやすいので、こちらを使ってください。
+- 距離 `d` を入れずに記録して、前のノードと同じ位置になったときは、builder_cli に黄色の帯「前のノードと同じ位置です」が出ます。
+- 各ノードに、前のノードから入力した動きを `hand_ops`(`[["t", 度], ["d", m]]`)として保存します。
+
+### 入力を間違えた地図の直し方(事後)
+
+`maptools.py` で、ノードごとの動きを指定し直して、全ノードの姿勢とつながりの距離を作り直します。**元の地図は `graph.json.orig` に残り、何度でもやり直せます**(毎回、元から作り直します)。
+
+```bash
+python3 -m vlm_topo_nav.maptools show maps/vlm_topo_nav/lab3f          # ノードごとの動き (回転° 距離m) を表示
+python3 -m vlm_topo_nav.maptools fix  maps/vlm_topo_nav/lab3f 修正.json  # 適用
+```
+
+`修正.json`: `{"edits": {"1": {"d": 5}, "7": {"t": -45}, "15": {"t": -45}}}`。ノード k の動きは「ノード k-1 から、回転(`t`、左 +)してから進む(`d`)」で、書いたキーだけを置き換えます。後ろのノードは、新しい向き・位置で全部ずれます。
+
+- `maps/` は、コンテナ(root)が作るので、ホストの自分では書けないことがあります。その場合は、`piper-ros-humble-dev:cpu` の使い捨てコンテナに `maps/` と `src/vlm_topo_nav` をマウントして実行し、終わったら `chown` してください。
+- 目印の `pos_odom` は、`pos_robot` があれば、新しいノードの姿勢から作り直します。
+
+### SAM3 を使わずに作った地図の事後処理
+
+SAM3 サーバを起動せずに作ると、`description` に `(SAM3: no result ...)` と入り、目印が空になります(VLM が挙げた名前は `not_found` に残る)。保存済みの画像にかけ直して追記できます(`reannotate.py`)。
+
+```bash
+# SAM3 サーバ (静止画なので MODE=sam3)。終わったら docker stop sam3-cpu-server
+MODE=sam3 bash sam3/docker/cpu/run_server.bash
+# 別の端末で、サーバのイメージの中でクライアントを動かす
+docker run --rm --network host --user $(id -u):$(id -g) -e HOME=/tmp --entrypoint python3 \
+  -v $PWD/maps:/maps -v $PWD/src/vlm_topo_nav:/pkg:ro -v $PWD/sam3/grpc_sam3:/grpc:ro -w /pkg \
+  sam3-cpu-server:local -m vlm_topo_nav.reannotate /maps/vlm_topo_nav/lab3f --grpc-dir /grpc
+```
+
+- 探す名前: ノードの `not_found` と既存の目印(最大 9 個 + `floor`)。見つかった物は目印になり、見つからなかった物は `not_found` に残る。床の割合も入る。元の地図は `graph.json.pre_sam3`。
+- **画像だけなので、深度が無く、目印の 3D 位置(`pos_robot` / `pos_odom`)は入りません**(名前・スコア・画像上の重心だけ)。ノードの照合(見えた / 見えなかった)には足ります。1 枚約 2 秒(CPU)。
+
 - 確認: 偽の VLM・カメラ・SAM3 で、`d 0` → `t 90 d 5 entrance` → `t -90` → `d 5` を入れて、ノード (0,0)・(0,5)・(5,5) とつながり(距離 5.0)ができること、`/odom` が無くても動くことを確認した。`resume` の続き、実機は未確認。
 
 ## 巡回走行(patrol)

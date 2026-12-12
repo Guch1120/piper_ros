@@ -58,6 +58,7 @@ class PlaceNode:
     signs: List[str] = field(default_factory=list)       # VLM が読んだ表示の文字 (そのまま)
     scan: Optional[dict] = None                    # LiDAR の特徴 (scanfeat.scan_summary)
     visits: List[dict] = field(default_factory=list)     # 再訪して見直した記録 (record_visit)
+    hand_ops: List[list] = field(default_factory=list)   # 人力 odom の入力 [['t', 度], ['d', m]]。前のノードからの動き
 
 
 @dataclass

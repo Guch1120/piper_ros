@@ -8,6 +8,7 @@
 人力 odom (map_builder を odom_mode:=manual で起動したとき。台車で運びながら、測った距離を入れる):
   d 5 + Enter            前へ 5 m 進んだ。その地点で記録する
   t 90 + Enter           左へ 90° 回った (右は t -90)。回っただけなので記録しない
+  l 45 / r 45 + Enter    左へ 45° / 右へ 45° (符号を間違えないように。t 45 = l 45、t -45 = r 45)
   t 90 d 5 入口 + Enter   操作は書いた順に適用する。残りの文章は VLM へのヒント
   Ctrl-C           終了 (地図は記録のたびに保存済み)
 """
@@ -82,6 +83,8 @@ class BuilderCli(Node):
                      st.get('connected_to'), st.get('node'), st.get('nodes')), flush=True)
             print('         表示の文字: %s  LiDAR: %s'
                   % (' / '.join(st.get('signs') or []) or '-', st.get('scan')), flush=True)
+            if st.get('same_pose'):
+                print(banner(YELLOW, '! 前のノードと同じ位置です。距離を入力し忘れていませんか? (例: d 5)'), flush=True)
             print(banner(GREEN, '▶ 動かして大丈夫です'), flush=True)
         elif state == 'revisit':
             if st.get('skipped'):
