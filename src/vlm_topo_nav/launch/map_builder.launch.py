@@ -24,6 +24,7 @@ def generate_launch_description():
         DeclareLaunchArgument('map_name', default_value=''),
         DeclareLaunchArgument('resume', default_value='false'),
         DeclareLaunchArgument('auto_capture', default_value='true'),
+        DeclareLaunchArgument('odom_mode', default_value='topic'),   # manual: 人力 odom (台車で運び、距離を builder_cli に入れる)
         DeclareLaunchArgument('image_topic', default_value='/camera/camera/color/image_raw'),
         DeclareLaunchArgument('with_bridge', default_value='false'),
         DeclareLaunchArgument('usb_forward', default_value='false'),
@@ -33,6 +34,7 @@ def generate_launch_description():
                          {'map_name': LaunchConfiguration('map_name'),
                           'resume': LaunchConfiguration('resume'),
                           'auto_capture': LaunchConfiguration('auto_capture'),
+                          'odom_mode': LaunchConfiguration('odom_mode'),
                           'image_topic': LaunchConfiguration('image_topic')}]),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(

@@ -4,6 +4,11 @@
   Enter            いまの場所を記録 (手動。ロボットが止まってから撮る)
   文章 + Enter     VLM へのヒントを付けて記録 (例: "lab entrance")
   a + Enter        距離による自動記録の 有効/無効 を切り替え
+
+人力 odom (map_builder を odom_mode:=manual で起動したとき。台車で運びながら、測った距離を入れる):
+  d 5 + Enter            前へ 5 m 進んだ。その地点で記録する
+  t 90 + Enter           左へ 90° 回った (右は t -90)。回っただけなので記録しない
+  t 90 d 5 入口 + Enter   操作は書いた順に適用する。残りの文章は VLM へのヒント
   Ctrl-C           終了 (地図は記録のたびに保存済み)
 """
 import json
@@ -15,6 +20,8 @@ import rclpy.executors
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Bool, String
+
+from vlm_topo_nav import handodom
 
 RED, GREEN, YELLOW, RESET = '\033[1;97;41m', '\033[1;30;42m', '\033[1;30;43m', '\033[0m'
 # 止めておく必要がある状態 (この間は赤い帯を出し、Kobuki の LED も赤にする: kobuki_signal.py)
@@ -91,6 +98,9 @@ class BuilderCli(Node):
         elif state == 'error':
             print(banner(YELLOW, '! エラー: %s' % st.get('reason')), flush=True)
             print(banner(GREEN, '▶ 動かして大丈夫です (この地点は記録されていません)'), flush=True)
+        elif state == 'moved':
+            print('[人力 odom] 姿勢 x=%.2f y=%.2f 向き=%.0f° (記録はしていません。距離 d を入れると記録します)'
+                  % tuple(st.get('pose', [0, 0, 0])), flush=True)
         elif state == 'ready':
             print('[ready] 地図: %s  ノード %s  自動記録: %s'
                   % (st.get('map'), st.get('nodes'), 'ON' if st.get('auto') else 'OFF'),
@@ -112,6 +122,16 @@ def main(args=None):
                 new = not bool(node.auto)
                 node.auto_pub.publish(Bool(data=new))
                 print('自動記録: %s' % ('ON' if new else 'OFF'), flush=True)
+                continue
+            ops, capture, hint, err = handodom.parse_line(text)
+            if err:
+                print('! ' + err, flush=True)
+                continue
+            if ops:
+                node.capture_pub.publish(String(data=json.dumps(
+                    {'hint': hint, 'ops': ops, 'capture': capture}, ensure_ascii=False)))
+                print('人力 odom: %s%s' % (handodom.ops_text(ops), ' -> 記録を要求しました' if capture else ''),
+                      flush=True)
                 continue
             node.capture_pub.publish(String(data=text))
             print('記録を要求しました%s' % (' (ヒント: %s)' % text if text else ''), flush=True)

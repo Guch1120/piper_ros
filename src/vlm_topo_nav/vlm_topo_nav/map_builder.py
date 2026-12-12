@@ -46,7 +46,7 @@ from std_msgs.msg import Bool, String
 from visualization_msgs.msg import Marker, MarkerArray
 
 from vlm_agent.imageutil import to_jpeg
-from vlm_topo_nav import labeling, scanfeat
+from vlm_topo_nav import handodom, labeling, scanfeat
 from vlm_topo_nav.graph import (Landmark, Pose2D, StillDetector, TopoGraph, capture_decision,
                                 odom_position, yaw_from_quat)
 
@@ -59,6 +59,10 @@ class MapBuilder(Node):
             'map_name': '',                    # 空なら日時 (例: 20261129_153000)
             'resume': False,                   # 既存の graph.json に続けて書く (odom の原点が同じときだけ)
             'odom_topic': '/odom',
+            # topic: /odom を使う (Kobuki を走らせて記録)。
+            # manual: 人力 odom。台車で運びながら、人が測った距離と回転を builder_cli に入れる (Kobuki のバッテリが無いとき)。
+            #         /odom は使わず、姿勢は入力の積み上げ。自動記録と、止まるまでの待ちと、再訪の自動判定はしない
+            'odom_mode': 'topic',
             'frame': 'odom',
             'image_topic': '/camera/camera/color/image_raw',
             'image_topic_type': 'auto',        # auto | raw | compressed
@@ -128,9 +132,18 @@ class MapBuilder(Node):
         self.odom = None               # (Pose2D, linear, angular, monotonic)
         self.still = StillDetector(float(self.p('still_linear')), float(self.p('still_angular')),
                                    float(self.p('still_hold_sec')))
-        self.auto = bool(self.p('auto_capture'))
+        self.manual_odom = str(self.p('odom_mode')) == 'manual'
+        self.auto = bool(self.p('auto_capture')) and not self.manual_odom
+        self.hand_pose = Pose2D(0.0, 0.0, 0.0)     # 人力 odom の今の姿勢 (manual のとき)
         self.current = None            # 今いる (最後に記録 / 再訪した) ノード id
         self.last_pose = None          # そのときの姿勢 (自動記録の距離の基準)
+        if self.manual_odom and self.graph.nodes:     # 続きから: 最後のノードの姿勢から人力 odom を始める
+            last = self.graph.nodes[max(self.graph.nodes)]
+            self.hand_pose = Pose2D(last.pose.x, last.pose.y, last.pose.yaw)
+            self.odom = (self.hand_pose, 0.0, 0.0, time.monotonic())
+            self.current, self.last_pose = last.id, self.hand_pose
+            self.get_logger().info('人力 odom: 最後のノード %d (%.2f, %.2f, %.0f°) から続けます'
+                                   % (last.id, last.pose.x, last.pose.y, math.degrees(last.pose.yaw)))
         self.busy = False              # 記録中 (自動記録を重ねない)
         self.requests = queue.Queue()
         self.llm_waiting = {}
@@ -140,8 +153,11 @@ class MapBuilder(Node):
         self.image = None
         self.scan = None               # (LaserScan, monotonic)
 
-        self.create_subscription(Odometry, str(self.p('odom_topic')), self._on_odom, 20,
-                                 callback_group=self.cb)
+        if self.manual_odom:
+            self.odom = (self.hand_pose, 0.0, 0.0, time.monotonic())
+        else:
+            self.create_subscription(Odometry, str(self.p('odom_topic')), self._on_odom, 20,
+                                     callback_group=self.cb)
         self.create_subscription(String, str(self.p('llm_response_topic')), self._on_llm, 10,
                                  callback_group=self.cb)
         self.create_subscription(String, str(self.p('sam3_objects_topic')), self._on_sam3, 5,
@@ -212,9 +228,32 @@ class MapBuilder(Node):
                 self._status('revisit', node=nid, connected_from=prev)
 
     def _on_capture(self, msg):
+        hint, ops, do_capture = msg.data, [], True
+        if msg.data.startswith('{'):               # builder_cli (人力 odom): {"hint", "ops", "capture"}
+            try:
+                d = json.loads(msg.data)
+                hint, ops, do_capture = str(d.get('hint', '')), d.get('ops') or [], bool(d.get('capture', True))
+            except (json.JSONDecodeError, AttributeError):
+                pass
+        if ops:
+            if not self.manual_odom:
+                self.get_logger().warning('odom_mode が manual ではないので、距離・回転の入力は無視します')
+            else:
+                with self.lock:
+                    if self.busy:
+                        self.get_logger().warning('記録中です。距離・回転の入力は無視します (終わってからもう一度)')
+                        return
+                    self.hand_pose = handodom.apply_ops(self.hand_pose, [(str(k), float(v)) for k, v in ops])
+                    self.odom = (self.hand_pose, 0.0, 0.0, time.monotonic())
+                self.get_logger().info('人力 odom: %s -> (%.2f, %.2f, %.0f°)' % (
+                    handodom.ops_text(ops), self.hand_pose.x, self.hand_pose.y, math.degrees(self.hand_pose.yaw)))
+        if not do_capture:
+            self._status('moved', pose=[round(self.hand_pose.x, 2), round(self.hand_pose.y, 2),
+                                        round(math.degrees(self.hand_pose.yaw), 1)])
+            return
         with self.lock:
             self.busy = True
-        self.requests.put({'trigger': 'manual', 'hint': msg.data})
+        self.requests.put({'trigger': 'manual', 'hint': hint})
 
     def _on_auto(self, msg):
         with self.lock:
@@ -295,7 +334,7 @@ class MapBuilder(Node):
         announced = False
         while True:
             with self.lock:
-                still = self.still.is_still(time.monotonic())
+                still = self.manual_odom or self.still.is_still(time.monotonic())
                 pose = self.odom[0]
             if still:
                 break
@@ -382,7 +421,7 @@ class MapBuilder(Node):
         announced = False
         while not already_still:
             with self.lock:
-                still = self.still.is_still(time.monotonic())
+                still = self.manual_odom or self.still.is_still(time.monotonic())
                 pose = self.odom[0]
             if still:
                 break
@@ -585,7 +624,7 @@ class MapBuilder(Node):
 
     def _status(self, state, **kw):
         with self.lock:
-            kw.update(state=state, auto=self.auto, nodes=len(self.graph.nodes),
+            kw.update(state=state, auto=self.auto, odom_mode='manual' if self.manual_odom else 'topic', nodes=len(self.graph.nodes),
                       edges=len(self.graph.edges), current=self.current, map=self.graph_path)
         self.status_pub.publish(String(data=json.dumps(kw, ensure_ascii=False, default=str)))
 
