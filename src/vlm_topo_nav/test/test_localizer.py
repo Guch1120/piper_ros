@@ -121,3 +121,75 @@ def test_clear_evidence_reestimates_from_scratch():
     loc.move(Pose2D(3.0, 0.0, 0.0))
     est = loc.observe(['door', 'plant'], ['shelf'])
     assert est.node == 1
+
+
+# ---------------------------------------------------------------- RouteFilter
+def _line(n, names_fn, spacing=5.0):
+    g = TopoGraph()
+    for i in range(n):
+        node = g.add_node(Pose2D(spacing * i, 0.0, 0.0))
+        node.landmarks = [Landmark(name=x) for x in names_fn(i)]
+    for i in range(n - 1):
+        g.connect(i, i + 1)
+    return g
+
+
+def test_name_weights_downweight_common_names():
+    from vlm_topo_nav.localizer import name_weights
+    g = _line(10, lambda i: ['building'] + (['cone'] if i == 4 else []))
+    w = name_weights(g)
+    assert w['cone'] > 0.5 > w['building']
+
+
+def test_route_filter_follows_distinct_landmarks():
+    from vlm_topo_nav.localizer import RouteFilter
+    g = _line(8, lambda i: ['lm%d' % i])
+    rf = RouteFilter(g, list(range(8)))
+    rf.reset(0.0, 1.0)
+    for i in range(1, 8):
+        rf.move(5.0)
+        est = rf.observe(['lm%d' % i], [])
+    assert est.node == 7 and est.confident and est.rate == pytest.approx(1.0, abs=0.1)
+
+
+def test_route_filter_estimates_slip_and_true_node():
+    """odom は 5 m ずつ進むが、実体は 4.5 m ずつ (率 0.9)。目印が区別できれば、実体のノードと率が分かる。"""
+    from vlm_topo_nav.localizer import RouteFilter
+    g = _line(20, lambda i: ['lm%d' % i])
+    rf = RouteFilter(g, list(range(20)))
+    rf.reset(0.0, 1.0)
+    s_true = 0.0
+    for k in range(1, 15):
+        rf.move(5.0)
+        s_true += 4.5
+        j = round(s_true / 5.0)
+        est = rf.observe(['lm%d' % j], [])
+    assert est.node == j and est.confident
+    assert est.rate == pytest.approx(0.9, abs=0.08)
+
+
+def test_route_filter_is_not_confidently_wrong_when_all_nodes_look_alike():
+    from vlm_topo_nav.localizer import RouteFilter
+    g = _line(12, lambda i: ['building', 'steps'])           # どこも同じ景色
+    rf = RouteFilter(g, list(range(12)))
+    rf.reset(0.0, 1.0)
+    for i in range(1, 12):
+        rf.move(5.0 * 0.85)                                   # 滑って、実体は手前
+        est = rf.observe(['building', 'steps'], [])
+    assert not est.confident                                  # 区別できないので、確信しない
+    assert est.spread > 2.0
+
+
+def test_route_filter_anchor_resolves_after_alias():
+    """似た景色が続いても、1 つだけ目立つ目印 (cone) があれば、そこで位置が決まる。"""
+    from vlm_topo_nav.localizer import RouteFilter
+    g = _line(14, lambda i: ['building'] + (['cone'] if i == 9 else []))
+    rf = RouteFilter(g, list(range(14)))
+    rf.reset(0.0, 1.0)
+    s_true = 0.0
+    for k in range(1, 12):
+        rf.move(5.0)
+        s_true += 4.5
+        j = min(13, round(s_true / 5.0))
+        est = rf.observe(['building'] + (['cone'] if j == 9 else []), [] if j == 9 else ['cone'])
+    assert est.confident and abs(est.node - j) <= 1

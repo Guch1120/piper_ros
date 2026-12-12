@@ -53,14 +53,32 @@ class Estimate:
     belief: Dict[int, float] = field(default_factory=dict)
 
 
+def name_weights(graph: TopoGraph) -> Dict[str, float]:
+    """目印の名前ごとの重み (0〜1)。多くのノードにある名前 (building、steps など) は、場所を区別する力が弱いので小さくする。
+
+    重み = log((N+1)/(df+1)) / log(N+1)。N = ノード数、df = その名前を持つノードの数。
+    """
+    n = max(1, len(graph.nodes))
+    df: Dict[str, int] = {}
+    for node in graph.nodes.values():
+        for name in {labeling.normalize_name(lm.name) for lm in node.landmarks}:
+            df[name] = df.get(name, 0) + 1
+    return {k: math.log((n + 1) / (v + 1)) / math.log(n + 1) for k, v in df.items()}
+
+
 def landmark_p_see(lm, p: LocalizerParams) -> float:
     n = lm.seen + lm.missed
     r = (lm.seen / n) if n > 0 else 0.7
     return min(p.p_see_max, max(p.p_see_min, r))
 
 
-def node_likelihood(node, seen: Sequence[str], not_seen: Sequence[str], p: LocalizerParams) -> float:
-    """このノードにいたとして、目印の見え方 (seen / not_seen) が出る確からしさ。"""
+def node_likelihood(node, seen: Sequence[str], not_seen: Sequence[str], p: LocalizerParams,
+                    weights: Optional[Dict[str, float]] = None) -> float:
+    """このノードにいたとして、目印の見え方 (seen / not_seen) が出る確からしさ。
+
+    weights (name_weights) を渡すと、区別する力の弱い名前の影響を小さくする (確率を weight 乗する)。
+    """
+    w = (lambda n: max(0.15, weights.get(n, 1.0))) if weights else (lambda n: 1.0)
     seen_s, not_seen_s = set(seen), set(not_seen)
     like = 1.0
     known = set()
@@ -69,11 +87,11 @@ def node_likelihood(node, seen: Sequence[str], not_seen: Sequence[str], p: Local
         known.add(name)
         ps = landmark_p_see(lm, p)
         if name in seen_s:
-            like *= ps
+            like *= ps ** w(name)
         elif name in not_seen_s:
-            like *= 1.0 - ps
+            like *= (1.0 - ps) ** w(name)
     for name in seen_s - known:
-        like *= p.p_false                 # 見えたのに、このノードの目印にない
+        like *= p.p_false ** w(name)      # 見えたのに、このノードの目印にない
     return like
 
 
@@ -212,3 +230,138 @@ class Localizer:
         (r, pr) = ranked[1] if len(ranked) > 1 else (None, 0.0)
         return Estimate(b, pb, r, pr, pb >= self.p.confident, pb < self.p.lost,
                         belief={i: round(v, 4) for i, v in ranked[:5]})
+
+
+# ---------------------------------------------------------------- 経路上の推定 (屋外の似た景色向け)
+@dataclass
+class RouteParams:
+    bin_m: float = 0.5
+    rates: Tuple[float, ...] = (0.7, 0.8, 0.9, 1.0, 1.1)   # 実際に進んだ距離 / odom の進み (滑りの率)
+    rate_prior_sigma: float = 0.2      # 1.0 を中心にした事前分布の広がり
+    step_sigma: float = 0.04           # 進みの誤差 (進んだ距離に対する割合)
+    rate_mix: float = 0.02             # 1 回の更新ごとに、率の分布を一様に近づける割合 (路面が変わる)
+    like_floor: float = 0.02           # 観測の尤度の下限 (1 回の観測違いで、本当の位置を消さない)
+    confident: float = 0.7             # 推定ノードの周りにこれだけの確率があれば確信
+    max_spread_nodes: float = 0.8      # 位置の広がり (標準偏差) がノード間隔のこの割合以下
+    scan_floor: float = 0.3
+
+
+@dataclass
+class RouteEstimate:
+    node: Optional[int]
+    prob: float                 # 推定ノードのまわり (ノード間隔の半分以内) の確率
+    s: float                    # 経路上の推定位置 [m] (最初のノードから)
+    spread: float               # 位置の標準偏差 [m]
+    rate: float                 # 滑りの率の推定 (実際に進んだ距離 / odom の進み)
+    confident: bool
+    ambiguous: bool             # 確率が 2 か所以上に割れている
+    second: Optional[int] = None
+    second_prob: float = 0.0
+
+
+class RouteFilter:
+    """経路 (ノード列) 上の連続位置 s と、滑りの率 r を同時に推定するグリッドフィルタ。
+
+    状態: (位置 s, 率 r)。odom が d 進むと、実体は r*d 進む (誤差つき)。観測 (目印・LiDAR の形) は、
+    その位置に一番近いノードの記録との一致度で重み付けする。
+    odom の絶対位置は使わず、進んだ距離 (相対) だけを使う。観測を薄めずに積み上げるので、
+    1 か所では区別がつかない景色でも、目印の並び (どこに何があるか) で位置が絞れる。
+    確信できないとき (割れている・広がっている) は、確信できないと返す: 呼ぶ側は補正に使わない。
+    """
+
+    def __init__(self, graph: TopoGraph, route: Sequence[int], params: Optional[RouteParams] = None,
+                 p: Optional[LocalizerParams] = None):
+        import numpy as np
+        self.np = np
+        self.g, self.route = graph, list(route)
+        self.rp = params or RouteParams()
+        self.lp = p or LocalizerParams()
+        self.w = name_weights(graph)
+        self.arc = [0.0]
+        for a, b in zip(self.route, self.route[1:]):
+            e = graph.edge(a, b)
+            self.arc.append(self.arc[-1] + (e.distance if e else graph.nodes[a].pose.distance_to(graph.nodes[b].pose)))
+        self.length = max(self.arc[-1], self.rp.bin_m)
+        self.nbin = int(math.ceil(self.length / self.rp.bin_m)) + 1
+        self.grid = np.arange(self.nbin) * self.rp.bin_m
+        self.near = np.array([self._nearest_idx(s) for s in self.grid])   # 各ビンに一番近いノードの route の添字
+        self.rates = np.array(self.rp.rates)
+        self.b = np.zeros((len(self.rates), self.nbin))
+        self.reset(0.0)
+
+    def _nearest_idx(self, s: float) -> int:
+        return min(range(len(self.arc)), key=lambda k: abs(self.arc[k] - s))
+
+    def reset(self, s0: float = 0.0, sigma: float = 1.0) -> None:
+        np = self.np
+        pr = np.exp(-0.5 * ((self.rates - 1.0) / self.rp.rate_prior_sigma) ** 2)
+        pos = np.exp(-0.5 * ((self.grid - s0) / sigma) ** 2)
+        self.b = pr[:, None] * pos[None, :]
+        self._norm()
+
+    def _norm(self) -> None:
+        t = self.b.sum()
+        self.b = self.b / t if t > 1e-300 else self.np.ones_like(self.b) / self.b.size
+
+    def move(self, odom_step: float) -> None:
+        """odom が odom_step [m] 進んだ。率ごとに、実体の進み r*d (誤差 step_sigma) だけ位置をずらす。"""
+        if odom_step <= 1e-6:
+            return
+        out = self.np.zeros_like(self.b)
+        for k, r in enumerate(self.rates):
+            out[k] = self._shift(self.b[k], r * odom_step, max(0.15, self.rp.step_sigma * odom_step))
+        self.b = out
+        if self.rp.rate_mix > 0:           # 路面が変われば率も変わる: 率の分布を少し一様に近づける
+            m = self.rp.rate_mix
+            self.b = (1 - m) * self.b + m * self.b.sum(axis=0, keepdims=True) / len(self.rates)
+        self._norm()
+
+    def _shift(self, row, mu: float, sd: float):
+        """位置の分布 row を、平均 mu・標準偏差 sd だけ前へ動かす。経路の端を越えた分は端のビンに溜める。"""
+        np = self.np
+        half = int(math.ceil((abs(mu) + 4 * sd) / self.rp.bin_m)) + 1
+        res = np.zeros(self.nbin)
+        offs = np.arange(-half, half + 1)
+        w = np.exp(-0.5 * ((offs * self.rp.bin_m - mu) / sd) ** 2)
+        w /= w.sum()
+        for d, wt in zip(offs, w):
+            if wt < 1e-6:
+                continue
+            src = np.arange(self.nbin)
+            dst = np.clip(src + d, 0, self.nbin - 1)
+            np.add.at(res, dst, wt * row)
+        return res
+
+    def observe(self, seen: Sequence[str], not_seen: Sequence[str], scan: Optional[dict] = None) -> RouteEstimate:
+        np = self.np
+        like_node = []
+        for nid in self.route:
+            node = self.g.nodes[nid]
+            lk = node_likelihood(node, seen, not_seen, self.lp, self.w)
+            if scan:
+                lk *= max(self.rp.scan_floor, scan_likelihood(node.scan, scan, self.lp))
+            like_node.append(lk)
+        mx = max(like_node) or 1.0
+        like_node = np.array([max(self.rp.like_floor, v / mx) for v in like_node])
+        self.b = self.b * like_node[self.near][None, :]
+        self._norm()
+        return self.estimate()
+
+    def estimate(self) -> RouteEstimate:
+        np = self.np
+        pos = self.b.sum(axis=0)
+        mean = float((pos * self.grid).sum())
+        sd = float(math.sqrt(max(0.0, (pos * (self.grid - mean) ** 2).sum())))
+        # 各ノードの「担当の範囲」(隣との中間まで) の確率
+        mass = np.zeros(len(self.route))
+        np.add.at(mass, self.near, pos)
+        order = np.argsort(-mass)
+        k = int(order[0])
+        spacing = (self.arc[-1] / max(1, len(self.arc) - 1)) if len(self.arc) > 1 else 1.0
+        rate = float((self.b.sum(axis=1) * self.rates).sum())
+        ambiguous = bool(len(order) > 1 and mass[order[1]] > 0.25)
+        conf = bool(mass[k] >= self.rp.confident and sd <= self.rp.max_spread_nodes * spacing and not ambiguous)
+        sec = int(order[1]) if len(order) > 1 else None
+        return RouteEstimate(self.route[k], float(mass[k]), mean, sd, rate, conf, ambiguous,
+                             self.route[sec] if sec is not None else None,
+                             float(mass[sec]) if sec is not None else 0.0)

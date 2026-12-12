@@ -41,7 +41,7 @@ from std_msgs.msg import String
 
 from vlm_topo_nav import floorguide, scanfeat
 from vlm_topo_nav import patrol_core as pc
-from vlm_topo_nav.localizer import Localizer
+from vlm_topo_nav.localizer import RouteFilter
 from vlm_topo_nav import labeling
 from vlm_topo_nav.graph import Landmark, Pose2D, TopoGraph, yaw_from_quat
 
@@ -160,7 +160,10 @@ class Patrol(Node):
         self.clear_since = None
         self.best_dist, self.t_improve = None, 0.0
         self.check = None              # 目印の確認中の情報
-        self.loc = Localizer(self.graph)   # ノードの推定 (今は記録だけ。走り方は変えない)
+        self.rf = None                 # 経路上の位置の推定 (RouteFilter)。確信できたずれのときだけ観察し直す。走り方は変えない
+        self.path_len = 0.0            # odom で進んだ距離の合計 [m] (回転だけの間は増えない)
+        self.path_mark = 0.0           # 推定を前に進めた時点の path_len
+        self._last_xy = None
         self.last_status = 0.0
         self.last_tick = time.monotonic()
         self.dist, self.target = None, None
@@ -207,6 +210,9 @@ class Patrol(Node):
         pose = Pose2D(msg.pose.pose.position.x, msg.pose.pose.position.y,
                       yaw_from_quat(q.x, q.y, q.z, q.w))
         self.pose = (pose, time.monotonic())
+        if self._last_xy is not None:
+            self.path_len += math.hypot(pose.x - self._last_xy[0], pose.y - self._last_xy[1])
+        self._last_xy = (pose.x, pose.y)
         self.poses.add(msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9, pose)
 
     def _on_cinfo(self, msg):
@@ -345,7 +351,6 @@ class Patrol(Node):
         if err:
             return self._error(err)
         self.subgoals, self.sub_done = goals, 0
-        self.loc.reset(self.pose[0])
         self._begin(route, 'go', goals=goals)
 
     def _resume(self):
@@ -362,8 +367,21 @@ class Patrol(Node):
             return self._error(err)
         self._begin(route, 'resume', goals=remaining)
 
+    def _new_filter(self):
+        """今の経路 (ノード列) の上で、位置と滑りの率を推定するフィルタを作り直す。"""
+        nodes = [n for n, _ in self.route]
+        self.path_mark = self.path_len
+        self.rf = None
+        if len(nodes) >= 2:
+            try:
+                self.rf = RouteFilter(self.graph, nodes)
+                self.rf.reset(0.0, 1.5)
+            except Exception as e:   # 推定の不具合で走行を止めない
+                self.get_logger().warning('RouteFilter を作れません: %s' % e)
+
     def _begin(self, route, event, goals):
         self.route, self.idx = route, 0
+        self._new_filter()
         self.v_prev = 0.0
         self.blocked_since = self.clear_since = None
         self.best_dist, self.t_improve = None, time.monotonic()
@@ -486,7 +504,7 @@ class Patrol(Node):
     # ------------------------------------------------------------ 見失ったときの観察し直し
     def _recover_names(self, expected, loc):
         """観察し直しで探す名前: 期待のノードと、今の推定で確率の高い上位のノードの目印 (名前の重複は除く)。"""
-        ids = [expected.id] + [int(i) for i in (loc.get('belief') or {})]
+        ids = [expected.id] + [i for i in (loc.get('node'), loc.get('second')) if i is not None]
         names, seen_ids = [], set()
         for i in ids:
             if i in seen_ids or i not in self.graph.nodes:
@@ -585,12 +603,13 @@ class Patrol(Node):
         not_seen = sorted(set(r['names']) - r['seen']) if r['queried'] else []
         if not r['queried']:
             return self._pause('見失いました。観察し直しで、SAM3 の結果が来ませんでした', publish_zero=True)
-        # 最初の確認 (見失った原因) の観測は捨てて、見回した全体で推定し直す。LiDAR の形は、最初の向きのものだけ使う
-        self.loc.clear_evidence()
-        self.loc.move(self.pose[0])
-        est = self.loc.observe(seen, not_seen, {}, r['scan'])
+        if self.rf is None:
+            return self._pause('観察し直せません (経路の推定がありません)', publish_zero=True)
+        # 見回した全体の結果を観測として足す。LiDAR の形は、最初の向きのものだけ使う
+        est = self.rf.observe(seen, not_seen, r['scan'])
         out = {'expected': r['expected'], 'node': est.node, 'prob': round(est.prob, 3), 'confident': est.confident,
-               'lost': est.lost, 'seen': seen, 'not_seen': not_seen, 'belief': est.belief}
+               'ambiguous': est.ambiguous, 'rate': round(est.rate, 3), 'spread': round(est.spread, 2),
+               'seen': seen, 'not_seen': not_seen}
         self._log('recover_done', **out)
         # 元の向きへ戻る必要はない (次の経路は、今の位置と向きから引く)
         self.rec = None
@@ -683,7 +702,7 @@ class Patrol(Node):
         node = self.graph.nodes[c['node']]
         loc = self._finish_check(node, 'stopped', c.get('arrival_error', 0.0))
         self.state = 'running'
-        if loc and str(self.p('recover')) == 'on' and (loc['lost'] or loc['node'] != node.id):
+        if loc and str(self.p('recover')) == 'on' and (loc['confident'] and loc['node'] != node.id):
             return self._begin_recover(node, loc)
         self._advance()
 
@@ -697,6 +716,7 @@ class Patrol(Node):
                     return self._finish('error', err)
                 self._log('loop_again', route=[n for n, _ in route])
                 self.route, self.idx, self.sub_done = route, 0, 0
+                self._new_filter()
                 self.get_logger().info('巡回を続けます: 経路 %s' % [n for n, _ in route])
             else:
                 return self._finish('done', '全サブゴールに着きました')
@@ -741,32 +761,35 @@ class Patrol(Node):
             text += ' / 位置のずれ: ' + ', '.join('%s %.2f m' % (n, d[2]) for n, d in res['deltas'].items())
         self.get_logger().info('ノード %d: %s (フレーム %d)' % (node.id, text, res['frames']))
         if loc:
-            self.get_logger().info('推定: ノード %s (確率 %.2f)%s、期待は %d' % (
-                loc['node'], loc['prob'], ' 見失い' if loc['lost'] else '', node.id))
+            self.get_logger().info('推定: ノード %s (確率 %.2f、位置の広がり %.1f m、滑りの率 %.2f)%s、期待は %d' % (
+                loc['node'], loc['prob'], loc['spread'], loc['rate'],
+                ' 確信' if loc['confident'] else (' 割れている' if loc['ambiguous'] else ' 確信できない'), node.id))
         self.check = None
         return loc
 
     def _localize(self, res, mode='passive'):
-        """目印の見え方で、今いるノードを推定する。記録だけで、走り方は変えない。"""
+        """目印の見え方 (と、止まったときの LiDAR の形) で、経路上の位置を推定する。記録だけで、走り方は変えない。
+
+        passive (走りながら) は、見えたものだけを証拠にする (通り過ぎる間のフレームは少なく、「見えなかった」は弱い)。
+        """
         try:
-            if self.pose is None:
+            if self.rf is None or self.pose is None:
                 return None
-            if self.loc.last_pose is None:
-                self.loc.reset(self.pose[0])
-            self.loc.move(self.pose[0])
+            self.rf.move(self.path_len - self.path_mark)
+            self.path_mark = self.path_len
             scan = None
             if mode == 'stopped' and bool(self.p('localize_scan')) and self.scan_raw is not None:
                 r, amin, inc, rmin, rmax = self.scan_raw     # 止まっているときだけ (人や動く物の影響を減らす)
                 scan = scanfeat.scan_summary(r, amin, inc, rmin, rmax, float(self.p('scan_yaw_offset')))
-            if res['seen'] or res['not_seen'] or scan:
-                est = self.loc.observe(res['seen'], res['not_seen'], res['deltas'], scan)
+            not_seen = res['not_seen'] if mode == 'stopped' else []
+            if res['seen'] or not_seen or scan:
+                est = self.rf.observe(res['seen'], not_seen, scan)
             else:
-                est = self.loc.estimate()          # フレームが無い (unknown) ときは観測しない
+                est = self.rf.estimate()          # フレームが無い (unknown) ときは観測しない
             self.last_scan = scan
-            return {'node': est.node, 'prob': round(est.prob, 3), 'runner_up': est.runner_up,
-                    'runner_prob': round(est.runner_prob, 3), 'confident': est.confident,
-                    'lost': est.lost, 'correction': est.correction, 'travelled': round(self.loc.travelled, 2),
-                    'belief': est.belief}
+            return {'node': est.node, 'prob': round(est.prob, 3), 's': round(est.s, 2), 'spread': round(est.spread, 2),
+                    'rate': round(est.rate, 3), 'confident': est.confident, 'ambiguous': est.ambiguous,
+                    'second': est.second, 'second_prob': round(est.second_prob, 3)}
         except Exception as e:   # 推定の不具合で走行を止めない
             self.get_logger().warning('localize failed: %s' % e)
             return None
