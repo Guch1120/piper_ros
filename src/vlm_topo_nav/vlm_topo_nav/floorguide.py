@@ -109,6 +109,8 @@ def window_offset(g: FloorGuide, desired: float, window: float = math.radians(30
         return None
     cols = np.arange(len(g.reach))
     bear = np.arctan2(g.cx - cols, g.fx)           # 列ごとの方向 (左 +)
+    if desired < bear.min() + margin or desired > bear.max() - margin:
+        return None                                 # 予定の向きがカメラの画角の外: 床の情報では決められない
     near = np.abs(bear - desired) <= margin
     if near.any() and g.reach[near].all():
         return 0.0

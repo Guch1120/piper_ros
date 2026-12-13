@@ -100,3 +100,11 @@ def test_skip_bottom_ignores_self_body():
     g_plain = fg.floor_guide(m, 60.0)
     g_skip = fg.floor_guide(m, 60.0, skip_bottom_frac=0.25)
     assert g_skip.reach[70] and not g_plain.reach[70]
+
+
+def test_window_offset_none_when_desired_outside_view():
+    import math
+    from vlm_topo_nav import floorguide as fg
+    g = fg.floor_guide(_wmask(), 60.0)          # 画角は約 ±40°
+    assert fg.window_offset(g, math.radians(80)) is None
+    assert fg.window_offset(g, math.radians(-80)) is None
