@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import sys
+import time
 
 from vlm_topo_nav import labeling
 from vlm_topo_nav.graph import Landmark, TopoGraph
@@ -50,6 +51,19 @@ def to_objs(result):
              'area': int(o.area), 'pos': None} for o in result.objects]
 
 
+def segment_wait(client, img, prompts, nid, wait, source='reannotate'):
+    """検出が出るまで同じ画像を送り続ける (wait 秒まで)。SAM3 サーバが MODE=hybrid のとき、最初の約 5 秒は
+    「検出 0 個」を返し、そのあとの最初の結果が SAM3 によるもの。wait=0 なら 1 回だけ。"""
+    t0 = time.time()
+    first = True
+    while True:
+        res = client.segment(img, prompts, source='%s_n%d' % (source, nid), reset=first)
+        first = False
+        if res.objects or time.time() - t0 >= wait:
+            return res
+        time.sleep(0.4)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('map_dir')
@@ -59,6 +73,7 @@ def main(argv=None):
     ap.add_argument('--floor', default='floor')
     ap.add_argument('--min-score', type=float, default=0.3)
     ap.add_argument('--timeout', type=float, default=60.0)
+    ap.add_argument('--wait', type=float, default=0.0, help='検出が出るまで待つ秒数 (hybrid サーバなら 15)')
     a = ap.parse_args(argv)
     sys.path.insert(0, a.grpc_dir)
     import cv2
@@ -79,7 +94,7 @@ def main(argv=None):
         if img is None or not names:
             print('node %d: 画像か名前が無いので飛ばします' % nid)
             continue
-        res = client.segment(img, names + [floor], source='reannotate', reset=True)
+        res = segment_wait(client, img, names + [floor], nid, a.wait)
         h, w = img.shape[:2]
         reannotate_node(node, to_objs(res), w, h, names, floor, a.min_score)
         total += len(node.landmarks)

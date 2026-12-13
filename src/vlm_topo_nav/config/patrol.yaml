@@ -53,3 +53,5 @@ vlm_topo_patrol:
     goal_min_progress: 0.6       # 経路の odom 上の進みがこれ未満のうちの検出は数えない (似た物の誤検出)
     goal_creep_speed: 0.2        # 近いと見えてからの速さ (ガラスは LiDAR に映りにくい)
     max_path_factor: 1.6         # 走行距離が経路の長さのこの倍を超えたら一時停止 (0 で無効)
+    start_node: -1               # 起動時に「今いるのはノード N」と宣言して座標を合わせる (-1 で使わない。patrol_cli の at N でもできる)
+    kobuki_events: true          # Kobuki のバンパ・段差・車輪の浮きで、走行を止めて一時停止にする

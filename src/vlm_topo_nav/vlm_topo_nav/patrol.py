@@ -39,6 +39,11 @@ from sam3_bridge.msg import Sam3ObjectArray, StringArray
 from sensor_msgs.msg import CameraInfo, Image, LaserScan
 from std_msgs.msg import String
 
+try:
+    from kobuki_ros_interfaces.msg import BumperEvent, CliffEvent, WheelDropEvent
+except ImportError:   # piper のワークスペースに kobuki_ros_interfaces が無いとき
+    BumperEvent = CliffEvent = WheelDropEvent = None
+
 from vlm_topo_nav import floorguide, goalseek, scanfeat
 from vlm_topo_nav import patrol_core as pc
 from vlm_topo_nav.localizer import RouteFilter
@@ -111,6 +116,11 @@ class Patrol(Node):
             'goal_creep_speed': 0.2,
             # 走行距離 (odom) の上限 = 経路の長さ × この倍率。超えたら一時停止 (暴走の歯止め)。0 で無効
             'max_path_factor': 0.0,
+            # 起動時に「今いるのはノード N (その位置と向き)」と宣言する。odom の原点が地図と違うとき (Kobuki を
+            # 再起動した、台車で運んだ) に、座標を地図に合わせる。-1 で使わない。走行中でなければ、patrol_cli の at N でもできる
+            'start_node': -1,
+            # Kobuki のバンパ・段差 (cliff)・車輪の浮きで止める (kobuki_ros_interfaces が要る。無ければ使えない)
+            'kobuki_events': True,
             'control_hz': 10.0,
         }
         for k, v in defaults.items():
@@ -146,8 +156,19 @@ class Patrol(Node):
         if str(self.p('floor_steer')) != 'off':
             self.create_subscription(Image, str(self.p('floor_mask_topic')), self._on_mask, 2)
         self.create_subscription(String, '/vlm_topo_nav/nav_cmd', self._on_nav_cmd, 10)
+        self.events_ok = False
+        if bool(self.p('kobuki_events')) and BumperEvent is not None:
+            self.create_subscription(BumperEvent, '/events/bumper', self._on_bumper, 10)
+            self.create_subscription(CliffEvent, '/events/cliff', self._on_cliff, 10)
+            self.create_subscription(WheelDropEvent, '/events/wheel_drop', self._on_wheel_drop, 10)
+            self.events_ok = True
+        elif bool(self.p('kobuki_events')):
+            self.get_logger().warning('kobuki_ros_interfaces が無いので、バンパ・段差・車輪の浮きでは止まれません')
 
-        self.pose = None
+        self.pose = None               # 地図の座標系の姿勢 (odom に align を掛けたもの)
+        self.odom_raw = None           # odom そのままの姿勢
+        self.align = (0.0, 0.0, 0.0)   # (回転 [rad], 平行移動 x, y): 地図 = R(回転) * odom + 平行移動
+        self.align_pending = int(self.p('start_node'))
         self.poses = pc.PoseBuffer(horizon=5.0, max_gap=float(self.p('frame_max_gap')))
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
@@ -224,13 +245,67 @@ class Patrol(Node):
     # ------------------------------------------------------------ callbacks
     def _on_odom(self, msg):
         q = msg.pose.pose.orientation
-        pose = Pose2D(msg.pose.pose.position.x, msg.pose.pose.position.y,
-                      yaw_from_quat(q.x, q.y, q.z, q.w))
+        raw = Pose2D(msg.pose.pose.position.x, msg.pose.pose.position.y,
+                     yaw_from_quat(q.x, q.y, q.z, q.w))
+        self.odom_raw = raw
+        if self.align_pending >= 0 and self.state not in ACTIVE:
+            self._align_to(self.align_pending)
+            self.align_pending = -1
+        pose = self._to_map(raw)
         self.pose = (pose, time.monotonic())
         if self._last_xy is not None:
             self.path_len += math.hypot(pose.x - self._last_xy[0], pose.y - self._last_xy[1])
         self._last_xy = (pose.x, pose.y)
         self.poses.add(msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9, pose)
+
+    def _to_map(self, raw):
+        th, tx, ty = self.align
+        if th == 0.0 and tx == 0.0 and ty == 0.0:
+            return raw
+        c, sn = math.cos(th), math.sin(th)
+        return Pose2D(c * raw.x - sn * raw.y + tx, sn * raw.x + c * raw.y + ty, pc.norm_angle(raw.yaw + th))
+
+    def _align_to(self, node_id):
+        """今の odom の姿勢が、地図のノード node_id の姿勢になるように、座標を合わせる。"""
+        if self.odom_raw is None:
+            self.get_logger().warning('odom がまだ来ていないので、at %s は後で行います' % node_id)
+            self.align_pending = node_id
+            return
+        if node_id not in self.graph.nodes:
+            self.get_logger().warning('ノード %s はありません' % node_id)
+            return
+        n = self.graph.nodes[node_id].pose
+        r = self.odom_raw
+        th = pc.norm_angle(n.yaw - r.yaw)
+        c, sn = math.cos(th), math.sin(th)
+        self.align = (th, n.x - (c * r.x - sn * r.y), n.y - (sn * r.x + c * r.y))
+        self._last_xy = None                     # 座標が飛ぶので、走行距離の差分を取り直す
+        self.poses.buf.clear()
+        self.pose = (self._to_map(r), time.monotonic())
+        self._log('align', node=node_id, odom=[round(r.x, 3), round(r.y, 3), round(math.degrees(r.yaw), 1)],
+                  rotation_deg=round(math.degrees(th), 1), shift=[round(self.align[1], 3), round(self.align[2], 3)])
+        self.get_logger().info('座標を合わせました: 今の位置をノード %d (%.1f, %.1f, %.0f°) とします (odom の回転 %.1f°)' % (
+            node_id, n.x, n.y, math.degrees(n.yaw), math.degrees(th)))
+
+    def _kobuki_stop(self, what):
+        """バンパ・段差・車輪の浮き: 走行中なら、すぐ止めて一時停止にする。"""
+        self._log('kobuki_event', what=what, state=self.state, pose=self._pose_dict())
+        if self.state in ACTIVE:
+            self._pause('Kobuki: %s' % what, publish_zero=True)
+        else:
+            self.get_logger().warning('Kobuki: %s (走行中ではないので記録だけ)' % what)
+
+    def _on_bumper(self, msg):
+        if msg.state == BumperEvent.PRESSED:
+            self._kobuki_stop('バンパ (%s)' % {0: '左', 1: '中央', 2: '右'}.get(msg.bumper, msg.bumper))
+
+    def _on_cliff(self, msg):
+        if msg.state == CliffEvent.CLIFF:
+            self._kobuki_stop('段差 (cliff %s)' % {0: '左', 1: '中央', 2: '右'}.get(msg.sensor, msg.sensor))
+
+    def _on_wheel_drop(self, msg):
+        if msg.state == WheelDropEvent.DROPPED:
+            self._kobuki_stop('車輪が浮いた (%s)' % {0: '左', 1: '右'}.get(msg.wheel, msg.wheel))
 
     def _on_cinfo(self, msg):
         if msg.width > 0 and msg.k[0] > 0:
@@ -335,6 +410,14 @@ class Patrol(Node):
             else:
                 self.get_logger().warning('speed %.2f は受け付けられません: %s' % (v, res.reason))
             self._status()
+        elif cmd == 'at':
+            if self.state in ACTIVE:
+                self.get_logger().warning('走行中は at できません。先に stop してください')
+            else:
+                try:
+                    self._align_to(int(args[0]))
+                except (IndexError, ValueError):
+                    self.get_logger().warning('at <ノード番号>  (今の位置と向きをそのノードとして、座標を合わせる)')
         elif cmd == 'pause':
             if self.state in ACTIVE:
                 self._pause('操作で一時停止', publish_zero=True)
@@ -343,7 +426,7 @@ class Patrol(Node):
         elif cmd == 'stop':
             self._finish('stopped', '操作で中止')
         else:
-            self.get_logger().warning('不明なコマンド: %s (go / loop / speed / pause / resume / stop)' % cmd)
+            self.get_logger().warning('不明なコマンド: %s (go / at / loop / speed / pause / resume / stop)' % cmd)
 
     # ------------------------------------------------------------ 開始・再開
     def _precheck(self):
