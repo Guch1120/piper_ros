@@ -7,6 +7,8 @@ kobuki_ros_interfaces (ブザー) が要るので、Kobuki のコンテナ (oit-
 
   s [秒]      静止のずれ。既定 180 秒。ロボットに触らず、周りの人も揺らさないこと
   r [回転数]  回転。既定 1 回転。ロボットを手で、床の目印 (テープなど) に合わせて回し、元の向きに戻ったら Enter
+  m           移動して戻る。好きな経路を手で押す・keyop で走って、出発点の位置と向きに戻したら Enter
+              (動いたときの向きのずれを見る。静止のずれは、ファームウェアが固定していて 0 になることがある)
   q           終了
 ブザー: 開始 = 上がる音、終了 = 下がる音、静止中は 1 分ごとに短い音、異常 (動いた) は警告音。
 """
@@ -70,7 +72,7 @@ def summarize_static(duration, odom_yaw_total, gyro_rates, gyro_total, odom_move
     drift_odom = math.degrees(odom_yaw_total) / mins
     drift_gyro = math.degrees(gyro_total) / mins
     moved = odom_move > 0.02 or max((abs(r) for r in gyro_rates), default=0.0) > 0.1
-    worst = max(abs(drift_odom), abs(drift_gyro))
+    worst = abs(drift_odom)      # 判定は odom の向きで。生のジャイロの偏りは、ファームウェアが補償していて参考値
     if moved:
         verdict = '動いた可能性があります (位置 %.3f m、最大角速度 %.1f°/s)。やり直してください' % (
             odom_move, math.degrees(max(abs(r) for r in gyro_rates)))
@@ -83,6 +85,15 @@ def summarize_static(duration, odom_yaw_total, gyro_rates, gyro_total, odom_move
     return {'duration': duration, 'odom_deg_per_min': drift_odom, 'gyro_deg_per_min': drift_gyro,
             'gyro_bias_deg_s': math.degrees(mean), 'gyro_noise_deg_s': math.degrees(sd),
             'odom_move_m': odom_move, 'rate_hz': rate_hz, 'moved': moved, 'verdict': verdict}
+
+
+def summarize_return(duration, odom_yaw_total, xy_start, xy_end):
+    """出発点に戻した試験。向きは 360° の整数倍だけ回っていてよいので、(-180, 180] に畳んだ残りがずれ。"""
+    resid = math.degrees(norm_angle(odom_yaw_total))
+    mins = max(duration / 60.0, 1e-9)
+    back = math.hypot(xy_end[0] - xy_start[0], xy_end[1] - xy_start[1]) if xy_start and xy_end else None
+    return {'duration': duration, 'yaw_residual_deg': resid, 'deg_per_min': resid / mins, 'return_error_m': back,
+            'turned_deg': math.degrees(odom_yaw_total)}
 
 
 def summarize_rotation(expected_turns, odom_total, gyro_total):
@@ -109,6 +120,7 @@ def run():
     from rclpy.node import Node
     from rclpy.qos import qos_profile_sensor_data
     from sensor_msgs.msg import Imu
+    RAW = '/sensors/imu_data_raw'     # /sensors/imu_data の角速度は 0 固定。生値の方に実際の値が出る
 
     class Check(Node):
         def __init__(self):
@@ -119,8 +131,10 @@ def run():
             self.odom_n = self.imu_n = 0
             self.last_odom = self.last_imu = 0.0
             self.xy0 = None
+            self.bias = 0.0                # 生のジャイロの偏り [rad/s]。静止のあいだの平均で引く
+            self.recent = __import__('collections').deque(maxlen=200)
             self.create_subscription(Odometry, '/odom', self._odom, 50)
-            self.create_subscription(Imu, '/sensors/imu_data', self._imu, qos_profile_sensor_data)
+            self.create_subscription(Imu, RAW, self._imu, qos_profile_sensor_data)
             self.sound = self.create_publisher(Sound, '/commands/sound', 10)
 
         def beep(self, v):
@@ -136,12 +150,18 @@ def run():
         def _imu(self, m):
             t = m.header.stamp.sec + m.header.stamp.nanosec * 1e-9
             wz = m.angular_velocity.z
-            self.gyro_i.update(t if t > 0 else time.monotonic(), wz)
+            self.recent.append((time.monotonic(), wz))
+            self.gyro_i.update(t if t > 0 else time.monotonic(), wz - self.bias)
             self.imu_n += 1
             self.last_imu = time.monotonic()
 
         def snapshot(self):
             return (self.odom_u.total, self.gyro_i.total, self.xy, len(self.gyro_i.rates))
+
+        def still_mean(self, secs=2.0):
+            now = time.monotonic()
+            v = [w for t, w in self.recent if now - t <= secs]
+            return statistics.fmean(v) if v else 0.0
 
         def alive(self):
             now = time.monotonic()
@@ -201,10 +221,34 @@ def run():
             node.beep(Sound.CLEANINGEND if not res['moved'] else Sound.ERROR)
             print(banner(GREEN if not res['moved'] else YELLOW, '▶ 終了。ロボットを動かして大丈夫です'))
             print('  odom の向きのずれ     %+.2f °/分' % res['odom_deg_per_min'])
-            print('  ジャイロの積分のずれ  %+.2f °/分 (バイアス %+.4f °/s、雑音 %.4f °/s)' % (
+            print('  [参考] 生のジャイロの偏り  %+.2f °/分相当 (バイアス %+.4f °/s、雑音 %.4f °/s)' % (
                 res['gyro_deg_per_min'], res['gyro_bias_deg_s'], res['gyro_noise_deg_s']))
             print('  判定: ' + res['verdict'])
-            print('  (この値は、模擬のジャイロのずれ (仮 1°/分) に使えます)')
+            node.bias = math.radians(res['gyro_bias_deg_s'])
+            if abs(res['odom_deg_per_min']) < 0.01 and abs(res['gyro_bias_deg_s']) > 0.05:
+                print(banner(YELLOW, '! odom の向きは静止中ほぼ動いていませんが、ジャイロの生値には %+.2f °/s の偏りがあります' % res['gyro_bias_deg_s']))
+                print('    ファームウェアが静止中の向きを固定・補償している可能性があります。静止のずれだけでは信用できないので、'
+                      '動いたときの試験 (r と m) を必ずやってください')
+        elif cmd == 'm':
+            if not node.alive():
+                print(banner(YELLOW, '! /odom か /sensors/imu_data_raw が届いていません'))
+                continue
+            print(banner(CYAN, '↦ 移動して戻る試験: 出発点の位置と向きに印 (テープ) を付けて、そこに置いて Enter'))
+            input()
+            o0, g0, xy0, _ = node.snapshot()
+            t0 = time.monotonic()
+            node.beep(Sound.CLEANINGSTART)
+            print(banner(RED, '■ 開始。好きな経路で動かし (2〜3 分、できれば数回曲がる)、出発点の位置と向きに戻したら Enter'))
+            input()
+            o1, g1, xy1, _ = node.snapshot()
+            node.beep(Sound.CLEANINGEND)
+            res = summarize_return(time.monotonic() - t0, o1 - o0, xy0, xy1)
+            print(banner(GREEN, '▶ 終了'))
+            print('  実際に回った角度 %+.0f° のうち、元の向きに戻ったはずなのに残った差: %+.2f° (%.2f °/分)' % (
+                res['turned_deg'], res['yaw_residual_deg'], res['deg_per_min']))
+            if res['return_error_m'] is not None:
+                print('  odom 上の位置の戻り誤差: %.2f m (実際に印に戻したので 0 に近いほどよい。車輪の滑りの目安)' % res['return_error_m'])
+            print('  (向きの差は、動いたときのジャイロ/向きのずれ。1°/分以下なら良好、3°/分を超えるなら床や景色で補正する前提に)')
         elif cmd == 'r':
             turns = float(args[0]) if args else 1.0
             if not node.alive():
@@ -212,6 +256,7 @@ def run():
                 continue
             print(banner(CYAN, '↻ 回転の計測: ロボットの向きを床の目印に合わせてから、Enter で開始'))
             input()
+            node.bias = node.still_mean(2.0)        # 止まっている直前 2 秒のジャイロの偏り。回転中の積分から引く
             o0, g0, _, _ = node.snapshot()
             node.beep(Sound.CLEANINGSTART)
             print(banner(RED, '■ 開始。手でゆっくり %.1f 回転させ、元の向き (目印) に合わせたら Enter' % turns))
@@ -236,7 +281,7 @@ def run():
                 res['expected_deg'], res['odom_deg'], res['odom_error_pct'], res['gyro_deg'], res['gyro_error_pct']))
             print('  ' + res['note'])
         else:
-            print('s [秒] / r [回転数] / q')
+            print('s [秒] / r [回転数] / m / q')
     executor.shutdown()
     spin.join(2.0)
     node.destroy_node()

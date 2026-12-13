@@ -38,3 +38,12 @@ def test_rotation_summary():
     assert abs(r['odom_error_pct'] - 100 * (-362 + 360) / 360) < 1e-6
     r = ic.summarize_rotation(1.0, math.radians(300), math.radians(358))
     assert not r['odom_follows_gyro']
+
+
+def test_return_summary_folds_full_turns():
+    # 2 回転して戻ったときの向きの残りは 360° の整数倍を除いた分
+    r = ic.summarize_return(120.0, math.radians(720 + 3), (0.0, 0.0), (0.1, 0.0))
+    assert abs(r['yaw_residual_deg'] - 3.0) < 1e-6 and abs(r['deg_per_min'] - 1.5) < 1e-6
+    assert abs(r['return_error_m'] - 0.1) < 1e-9
+    r = ic.summarize_return(60.0, math.radians(-358), None, None)
+    assert abs(r['yaw_residual_deg'] - 2.0) < 1e-6 and r['return_error_m'] is None
