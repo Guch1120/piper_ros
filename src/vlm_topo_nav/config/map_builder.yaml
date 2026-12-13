@@ -10,7 +10,7 @@ vlm_topo_map_builder:
     image_topic: /camera/camera/color/image_raw
     image_topic_type: auto
     auto_capture: true
-    node_spacing: 1.0            # [m] 自動で記録する間隔
+    node_spacing: 7.0            # [m] 自動で記録する間隔
     revisit_radius: 0.6          # [m] 既存ノードにこれより近ければ新しく作らずつなぐ
     still_linear: 0.02           # [m/s] 止まっているとみなす速さ
     still_angular: 0.05          # [rad/s]

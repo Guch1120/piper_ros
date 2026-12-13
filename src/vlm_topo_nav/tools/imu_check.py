@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Kobuki のジャイロ (IMU) の確認。静止したときのずれ (5 分) と、回転したときの角度の合い方を測る。
+"""Kobuki のジャイロ (IMU) の確認。静止したときのずれ (3 分) と、回転したときの角度の合い方を測る。
 
 地図取りの前に、Kobuki の向き (use_imu_heading: true にしたあとの odom の向き) がどれだけ信用できるかを見る。
 kobuki_ros_interfaces (ブザー) が要るので、Kobuki のコンテナ (oit-kobuki-ws-ros2) で動かす。
 ホストから: bash docker/scripts/kobuki-imu-check.bash
 
-  s [秒]      静止のずれ。既定 300 秒。ロボットに触らず、周りの人も揺らさないこと
+  s [秒]      静止のずれ。既定 180 秒。ロボットに触らず、周りの人も揺らさないこと
   r [回転数]  回転。既定 1 回転。ロボットを手で、床の目印 (テープなど) に合わせて回し、元の向きに戻ったら Enter
   q           終了
 ブザー: 開始 = 上がる音、終了 = 下がる音、静止中は 1 分ごとに短い音、異常 (動いた) は警告音。
@@ -168,7 +168,7 @@ def run():
         if cmd == 'q':
             break
         if cmd == 's':
-            secs = float(args[0]) if args else 300.0
+            secs = float(args[0]) if args else 180.0
             if not node.alive():
                 print(banner(YELLOW, '! /odom か /sensors/imu_data が届いていません'))
                 continue
