@@ -68,3 +68,35 @@ def test_optical_axis_yaw():
     assert optical_axis_yaw(*q) == pytest.approx(math.radians(30), abs=1e-6)
     # 真下を向く: 定まらない
     assert optical_axis_yaw(0.0, 1.0, 0.0, 0.0) is None
+
+
+def _wmask(h=60, w=100, floor_cols=(0, 100), rows=40):
+    import numpy as np
+    m = np.zeros((h, w), bool)
+    m[h - rows:, floor_cols[0]:floor_cols[1]] = True
+    return m
+
+
+def test_window_offset_zero_when_desired_is_floor():
+    from vlm_topo_nav import floorguide as fg
+    g = fg.floor_guide(_wmask(), 60.0)
+    assert fg.window_offset(g, 0.0) == 0.0
+    assert fg.window_offset(g, 0.3) == 0.0     # 広い床の中なら、予定の向きがどちらでも補正しない
+
+
+def test_window_offset_bends_toward_nearest_floor_within_window():
+    import math
+    from vlm_topo_nav import floorguide as fg
+    g = fg.floor_guide(_wmask(floor_cols=(0, 50)), 60.0)       # 画像の左半分だけ床 (左 = 方向が正)
+    off = fg.window_offset(g, -0.2)                            # 予定は右 (床が無い方)
+    assert off is not None and off > 0.0                       # 左へ曲げる
+    assert fg.window_offset(g, -math.radians(80)) is None      # 窓 (30°) の中に床が無ければ決めない
+
+
+def test_skip_bottom_ignores_self_body():
+    from vlm_topo_nav import floorguide as fg
+    m = _wmask(rows=50)
+    m[-12:, 60:] = False                                       # 右下にロボット自身 (床でない)
+    g_plain = fg.floor_guide(m, 60.0)
+    g_skip = fg.floor_guide(m, 60.0, skip_bottom_frac=0.25)
+    assert g_skip.reach[70] and not g_plain.reach[70]

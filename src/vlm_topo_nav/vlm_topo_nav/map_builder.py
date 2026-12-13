@@ -86,6 +86,9 @@ class MapBuilder(Node):
             'detect_frames': 4,                # この数のフレームを集めて代表を選ぶ
             'detect_timeout': 15.0,
             'detect_switch_sec': 1.0,          # プロンプトを変えてから、この時間の結果は捨てる
+            # 検出が 1 つも無い結果だけ集まっても、この秒数 (プロンプトを渡してから) までは待つ。
+            # SAM3 サーバが MODE=hybrid だと、プロンプトを変えて最初の約 5 秒は「検出 0 個」を返すため
+            'detect_empty_wait': 7.0,
             'detect_min_score': 0.3,
             'detect_floor': True,
             'floor_prompt': 'floor',
@@ -386,7 +389,8 @@ class MapBuilder(Node):
             pos = [round(float(v), 3) for v in d['pos']] if d.get('pos') else None
             landmarks.append(Landmark(name=n, score=round(d['score'], 3), pos_robot=pos,
                                       pos_odom=odom_position(pose, pos, offset),
-                                      centroid_px=d.get('centroid'), count=d.get('count', 1)))
+                                      centroid_px=d.get('centroid'), count=d.get('count', 1),
+                                      area_frac=self._area_frac(d.get('area'))))
         w, h = self.det_size
         fr = labeling.floor_ratio(frames, floor, w, h) if floor in prompts and frames else None
         if err:
@@ -529,6 +533,12 @@ class MapBuilder(Node):
             time.sleep(1.0 + attempt)   # ブリッジが他の要求 (vlm_agent など) を処理中
         return resp
 
+    def _area_frac(self, area):
+        w, h = self.det_size
+        if not area or not w or not h:
+            return None
+        return round(float(area) / float(w * h), 4)
+
     def _detect(self, prompts):
         """SAM3 にプロンプトを渡して、detect_frames 個の結果を集める。戻り値: (frames, 注記)"""
         switch = float(self.p('detect_switch_sec'))
@@ -542,8 +552,8 @@ class MapBuilder(Node):
             while time.monotonic() < deadline:
                 with self.lock:
                     got = [objs for t, objs in self.det_frames if t >= t0 + switch]
-                if len(got) >= need:
-                    return got, ''
+                if len(got) >= need and (any(got) or time.monotonic() >= t0 + float(self.p('detect_empty_wait'))):
+                    return got[-need:] if any(got) else got, ''
                 time.sleep(0.05)
         finally:
             with self.lock:

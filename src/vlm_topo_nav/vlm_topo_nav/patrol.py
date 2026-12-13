@@ -88,12 +88,16 @@ class Patrol(Node):
             'sam3_objects_topic': '/sam3/objects',
             'sam3_list_topic': '/sam3/object_list',   # 撮影時刻 (header.stamp) を取る
             # 床 (SAM3 の floor) による針路の補正。off | log (記録だけ) | apply (角速度に足す)
-            'floor_steer': 'log', 'floor_prompt': 'floor', 'floor_mask_topic': '/sam/mask',
+            'floor_steer': 'log', 'floor_prompt': 'floor,paved path,walkway',   # 床。カンマ区切りで複数 (和集合)。floor だけだとレンガの道などが抜ける
+             'floor_mask_topic': '/sam/mask',
             'color_info_topic': '/camera/camera/color/camera_info',
             'floor_camera_yaw': 0.0,     # 光学軸がロボットの前から回っている角度 [rad] (左 +)。tf が引けないときの値
             'floor_camera_yaw_auto': True,   # tf (joint_states から作られる) でカメラの向きを毎回引く
             'arm_base_frame': 'base_link', 'camera_frame': 'camera_color_optical_frame',
-            'floor_gain': 0.3, 'floor_max_w': 0.15, 'floor_deadband': 0.05, 'floor_reach_frac': 0.35,
+            # 窓方式: 走行予定の向きに床が続いていれば補正しない。途切れたら、予定の向きから ±floor_window_deg 以内の
+            # 一番近い床の方向へ曲げる (広場・分岐でも、床の「一番広い方向」に引かれない)。bearing は従来の方式
+            'floor_mode': 'window', 'floor_window_deg': 30.0, 'floor_margin_deg': 4.0, 'floor_skip_bottom': 0.25,
+            'floor_gain': 0.8, 'floor_max_w': 0.5, 'floor_deadband': 0.05, 'floor_reach_frac': 0.35,
             'floor_max_age': 1.5, 'floor_log_sec': 1.0,
             # 見失ったとき (推定が低い・期待のノードと違う) に、止まってその場で回り、観察し直す。off | on
             'recover': 'on', 'recover_angles_deg': [60.0, -120.0, 180.0], 'recover_turn_rate': 0.5,
@@ -254,6 +258,9 @@ class Patrol(Node):
     def _on_sam3_list(self, msg):
         self.frame_stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
 
+    def _floor_prompts(self):
+        return [x.strip() for x in str(self.p('floor_prompt')).split(',') if x.strip()]
+
     def _update_floor(self, objs):
         """/sam/mask (直前に同じフレームの分が届く) の床の領域から、進める方向を出す。"""
         if str(self.p('floor_steer')) == 'off' or self.mask is None or self.fx is None:
@@ -261,13 +268,14 @@ class Patrol(Node):
         arr, w, t = self.mask
         if time.monotonic() - t > 1.0:
             return
-        fname = labeling.normalize_name(str(self.p('floor_prompt')))
-        ids = [int(o['id']) for o in objs if labeling.normalize_name(o.get('prompt', '')) == fname and 'id' in o]
+        fnames = {labeling.normalize_name(x) for x in self._floor_prompts()}
+        ids = [int(o['id']) for o in objs if labeling.normalize_name(o.get('prompt', '')) in fnames and 'id' in o]
         if not ids:
             self.floor = (floorguide.FloorGuide(False), time.monotonic(), None)
             return
         fx = self.fx * (w / float(self.cinfo_w)) / 2.0           # 間引き (1/2) と画像の大きさの違いを反映
-        g = floorguide.floor_guide(np.isin(arr, ids), fx, reach_frac=float(self.p('floor_reach_frac')))
+        g = floorguide.floor_guide(np.isin(arr, ids), fx, reach_frac=float(self.p('floor_reach_frac')),
+                                   skip_bottom_frac=float(self.p('floor_skip_bottom')))
         pose = self.poses.at(self.frame_stamp) if self.frame_stamp is not None else None
         self.floor = (g, time.monotonic(), pose)
 
@@ -569,7 +577,7 @@ class Patrol(Node):
             self.state, self.reason = 'running', ''
             self.blocked_since = self.clear_since = None
             self.best_dist, self.t_improve = dist, now
-        w = self._floor_steer(w, v, now)
+        w = self._floor_steer(w, v, now, err)
         # 加速は緩やかに、減速・停止は即時
         v = min(v, self.v_prev + float(self.p('accel')) * dt)
         self.v_prev = v
@@ -604,7 +612,7 @@ class Patrol(Node):
         for a in angles:                       # 度数は、前の向きからの回転量。絶対の向きに直す
             cum += a
             targets.append(pc.norm_angle(pose.yaw + cum))
-        self.prompts_pub.publish(StringArray(data=names + [str(self.p('floor_prompt'))]))
+        self.prompts_pub.publish(StringArray(data=names + self._floor_prompts()))
         self.rec = {'expected': expected.id, 'names': names, 'targets': targets, 'k': -1, 'phase': 'turn',
                     'seen': set(), 'queried': False, 'frames': [], 'start_yaw': pose.yaw,
                     'loc': loc, 'scan': self.last_scan, 'deadline': time.monotonic() + 60.0,
@@ -718,7 +726,7 @@ class Patrol(Node):
         self.cam_yaw = (yaw, now)
         return yaw
 
-    def _floor_steer(self, w, v, now):
+    def _floor_steer(self, w, v, now, err=0.0):
         """床の見え方から出した針路の補正。log のときは記録だけで、w は変えない。"""
         mode = str(self.p('floor_steer'))
         if mode == 'off' or self.floor is None:
@@ -726,13 +734,23 @@ class Patrol(Node):
         g, t, _ = self.floor
         if now - t > float(self.p('floor_max_age')):
             return w
-        corr = floorguide.steer_correction(g, float(self.p('floor_gain')), float(self.p('floor_max_w')),
-                                           float(self.p('floor_deadband')), self._camera_yaw(now))
+        cam = self._camera_yaw(now)
+        offset = None
+        if str(self.p('floor_mode')) == 'window':
+            # 走行予定の向き (ロボット基準 err) を、カメラの光学軸基準にして、そこに床が続くかを見る
+            offset = floorguide.window_offset(g, err - cam, math.radians(float(self.p('floor_window_deg'))),
+                                              math.radians(float(self.p('floor_margin_deg'))))
+            gain, cap = float(self.p('floor_gain')), float(self.p('floor_max_w'))
+            corr = 0.0 if offset is None else max(-cap, min(cap, gain * offset))
+        else:
+            corr = floorguide.steer_correction(g, float(self.p('floor_gain')), float(self.p('floor_max_w')),
+                                               float(self.p('floor_deadband')), cam)
         if v > 0.0 and now - self.last_floor_log >= float(self.p('floor_log_sec')):
             self.last_floor_log = now
             self._log('floor', camera_yaw_deg=round(math.degrees(self._camera_yaw(now)), 1), ok=g.ok, bearing_deg=round(math.degrees(g.bearing), 1),
                       width=round(g.width_frac, 2), floor=round(g.floor_frac, 2),
                       ahead=round(g.ahead_frac, 2), correction=round(corr, 3), w_cmd=round(w, 3),
+                      offset_deg=None if offset is None else round(math.degrees(offset), 1), heading_err_deg=round(math.degrees(err), 1),
                       applied=(mode == 'apply'), pose=self._pose_dict(), target=self.target)
         if mode == 'apply' and v > 0.0:
             return w + corr
@@ -812,9 +830,9 @@ class Patrol(Node):
                 names.append(lm.name)
         prompts = list(names)
         if str(self.p('floor_steer')) != 'off':
-            fp = str(self.p('floor_prompt'))
-            if labeling.normalize_name(fp) not in [labeling.normalize_name(x) for x in prompts]:
-                prompts.append(fp)               # 床は走行中ずっと見る
+            for fp in self._floor_prompts():
+                if labeling.normalize_name(fp) not in [labeling.normalize_name(x) for x in prompts]:
+                    prompts.append(fp)           # 床は走行中ずっと見る
         if self.goal is not None and labeling.normalize_name(self.goal_name) not in \
                 [labeling.normalize_name(x) for x in prompts]:
             prompts.append(self.goal_name)           # 終点の目印は、終点に向かう間ずっと探す

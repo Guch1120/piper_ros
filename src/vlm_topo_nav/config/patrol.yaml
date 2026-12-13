@@ -33,6 +33,12 @@ vlm_topo_patrol:
     sam3_list_topic: /sam3/object_list   # 画像の撮影時刻を取る (odom の姿勢を撮影時刻で引くため)
     frame_max_gap: 1.0
     floor_steer: log             # off | log (記録だけ) | apply (角速度に足す)。まず log で実機のログを見る
+    floor_prompt: "floor,paved path,walkway"   # 床の検出。カンマ区切りで複数 (和集合)。floor だけだとレンガの道などが抜ける
+    floor_mode: window           # window (予定の向きに床が続くなら補正しない) | bearing (床の一番広い方向へ)
+    floor_window_deg: 30.0       # 予定の向きから、この角度以内の床へだけ曲げる
+    floor_gain: 0.8
+    floor_max_w: 0.5             # [rad/s] 補正の上限
+    floor_skip_bottom: 0.25      # 画像の下のこの割合は、ロボット自身が写るので床の判定に使わない
     floor_camera_yaw_auto: true  # カメラの向きを tf (joint_states 由来: base_link -> camera_color_optical_frame) から毎回引く
     floor_camera_yaw: 0.0        # tf が引けないときの値 [rad] (光学軸がロボットの前から回っている角度、左 +)
     localize_scan: true

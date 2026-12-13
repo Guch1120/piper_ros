@@ -38,6 +38,7 @@ def reannotate_node(node, objs, width, height, names, floor, min_score=0.3):
     prompts = names + [floor]
     agg = labeling.aggregate_detections([objs], prompts, min_score)
     node.landmarks = [Landmark(name=n, score=round(agg[n]['score'], 3), centroid_px=agg[n].get('centroid'),
+                               area_frac=round(agg[n].get('area', 0) / float(max(width * height, 1)), 4),
                                count=agg[n].get('count', 1)) for n in names if n in agg]
     node.not_found = [n for n in names if n not in agg]
     node.floor_ratio = labeling.floor_ratio([objs], floor, width, height)

@@ -37,6 +37,7 @@ class Landmark:
     pos_robot: Optional[List[float]] = None        # ロボット基準 [x 前, y 左, z 上] (m)。深度が無ければ None
     pos_odom: Optional[List[float]] = None         # odom 基準 [x, y] (m)
     centroid_px: Optional[List[float]] = None      # 画像上の重心 [u, v]
+    area_frac: Optional[float] = None              # 検出の面積が画像に占める割合 (0〜1)。近づいた度合いの目安になる
     count: int = 1                                 # 同じ名前で検出された個数
     seen: int = 1                                  # このノードで見えた回数 (記録時を含む)
     missed: int = 0                                # 再訪して探したが見えなかった回数
