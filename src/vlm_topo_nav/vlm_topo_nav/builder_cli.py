@@ -3,7 +3,8 @@
 
   Enter            いまの場所を記録 (手動。ロボットが止まってから撮る)
   文章 + Enter     VLM へのヒントを付けて記録 (例: "lab entrance")
-  a + Enter        距離による自動記録の 有効/無効 を切り替え
+  a + Enter        距離・旋回・構造変化による自動記録の 有効/無効 を切り替え
+  u + Enter        最後に記録したノードを取り消し (undo)
 
 人力 odom (map_builder を odom_mode:=manual で起動したとき。台車で運びながら、測った距離を入れる):
   d 5 + Enter            前へ 5 m 進んだ。その地点で記録する
@@ -20,7 +21,7 @@ import rclpy
 import rclpy.executors
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-from std_msgs.msg import Bool, String
+from std_msgs.msg import Bool, Empty, String
 
 from vlm_topo_nav import handodom
 
@@ -55,6 +56,7 @@ class BuilderCli(Node):
                              reliability=ReliabilityPolicy.RELIABLE)
         self.capture_pub = self.create_publisher(String, '/vlm_topo_nav/capture', 10)
         self.auto_pub = self.create_publisher(Bool, '/vlm_topo_nav/auto', 10)
+        self.undo_pub = self.create_publisher(Empty, '/vlm_topo_nav/undo', 10)
         self.auto = None
         self.create_subscription(String, '/vlm_topo_nav/status', self._on_status, latched)
 
@@ -72,6 +74,9 @@ class BuilderCli(Node):
                                         '止まらずに離れれば飛ばします)' % st.get('node'),
                         'detecting': '止まったままで: node %s の目印を探し直しています'
                                      % st.get('node')}.get(state, text)
+            elif state == 'waiting_stop' and st.get('trigger') in ('turn', 'structure'):
+                trig_ja = {'turn': '曲がり角', 'structure': '空間の変化'}[st.get('trigger')]
+                text = '停止してください (%s を検出しました)' % trig_ja
             if state == 'detecting':
                 text += ' (%s)' % ', '.join(st.get('prompts', []))
             print(banner(RED, '■ ' + text), flush=True)
@@ -104,6 +109,10 @@ class BuilderCli(Node):
         elif state == 'moved':
             print('[人力 odom] 姿勢 x=%.2f y=%.2f 向き=%.0f° (記録はしていません。距離 d を入れると記録します)'
                   % tuple(st.get('pose', [0, 0, 0])), flush=True)
+        elif state == 'undone':
+            print('[undo] node %s (%s) を取り消しました (残り %s ノード, 現在: %s)'
+                  % (st.get('removed'), st.get('place') or '?', st.get('nodes'),
+                     st.get('current')), flush=True)
         elif state == 'ready':
             print('[ready] 地図: %s  ノード %s  自動記録: %s'
                   % (st.get('map'), st.get('nodes'), 'ON' if st.get('auto') else 'OFF'),
@@ -125,6 +134,10 @@ def main(args=None):
                 new = not bool(node.auto)
                 node.auto_pub.publish(Bool(data=new))
                 print('自動記録: %s' % ('ON' if new else 'OFF'), flush=True)
+                continue
+            if text == 'u':
+                node.undo_pub.publish(Empty())
+                print('直前ノードの取り消しを要求しました', flush=True)
                 continue
             ops, capture, hint, err = handodom.parse_line(text)
             if err:

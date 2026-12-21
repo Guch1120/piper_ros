@@ -1,11 +1,17 @@
 """ROS 非依存: VLM に地点のラベルを付けさせるプロンプトと、応答の解釈。SAM3 結果の集約。"""
 import json
+import math
 import re
 from typing import Dict, List, Optional, Tuple
 
-# 地図の目印に向かない物 (動く・どこにでもある)。VLM が挙げても SAM3 には渡さない
-DEFAULT_IGNORE = ('person', 'people', 'man', 'woman', 'human', 'robot', 'floor', 'ground',
-                  'wall', 'ceiling', 'light', 'shadow', 'room')
+# 地図の目印に向かない物 (動く・どこにでもある・広すぎる背景)。VLM が挙げても SAM3 には渡さない
+DEFAULT_IGNORE = (
+    'person', 'people', 'man', 'woman', 'human', 'robot',
+    'floor', 'ground', 'pavement', 'sidewalk', 'road', 'street',
+    'wall', 'ceiling', 'sky', 'cloud', 'light', 'shadow',
+    'room', 'building', 'building facade', 'structure', 'exterior', 'interior',
+    'area', 'space', 'background',
+)
 
 SYSTEM_PROMPT = (
     'You label places for a mobile robot that is building a map of a building. '
@@ -15,14 +21,14 @@ SYSTEM_PROMPT = (
 def build_label_prompt(max_objects: int, hint: str = '') -> str:
     lines = [
         'Describe this place for a map.',
-        'Reply as JSON: {"place": "<short name of the place, e.g. hallway, kitchen, lab entrance>", '
+        'Reply as JSON: {"place": "<short name of the place, e.g. hallway, kitchen, lab entrance, outdoor plaza>", '
         '"description": "<one short sentence>", '
-        f'"objects": ["<up to {max_objects} distinct objects that are clearly visible and do not move, '
-        'useful as landmarks, each a short English noun such as door, fridge, desk, shelf, '
-        'vending machine>"], '
+        f'"objects": ["<3 to {max_objects} concrete, distinct, stationary objects visible at near to medium range, '
+        'each a simple English noun phrase that a detector can segment, such as door, glass door, stairs, bench, '
+        'pillar, railing, planter, trash can, vending machine, desk, shelf, escalator, kiosk, sign>"], '
         '"signs": ["<text written on visible signs, door plates or labels, copied exactly as '
         'written in any language; [] if there is none or it is unreadable>"]}',
-        'Do not list people, the floor, walls, the ceiling or the robot itself.',
+        'Do not list people, the floor, ground, pavement, walls, ceiling, sky, whole buildings, or the robot itself.',
         'Do not guess sign text you cannot read.',
     ]
     if hint:
@@ -132,9 +138,10 @@ def aggregate_detections(frames: List[List[dict]], prompts: List[str],
                          min_score: float = 0.0) -> Dict[str, dict]:
     """sam3_bridge_node の /sam3/objects (JSON の配列) を数フレーム分まとめる。
 
-    各要素: {prompt, score, centroid[u,v], area, pos[x,y,z]|None, ...}
-    戻り値: {prompt: {score, pos, centroid, count, area}}。プロンプトごとに最もスコアの高い物を代表にし、
-    count は 1 フレームで見えた個数の最大。3D 位置が付いた検出を優先する。
+    各要素: {prompt, score, centroid[u,v], area, pos[x,y,z]|None, confirmed:bool, ...}
+    戻り値: {prompt: {score, pos, centroid, count, area, confirmed}}。プロンプトごとに
+    SAM3 確定済み (confirmed) -> 3D 位置付き -> 高スコアの順で代表を選び、
+    count は 1 フレームで見えた個数の最大。
     """
     out: Dict[str, dict] = {}
     for objs in frames:
@@ -145,10 +152,11 @@ def aggregate_detections(frames: List[List[dict]], prompts: List[str],
                 continue
             per_frame[p] = per_frame.get(p, 0) + 1
             cand = {'score': float(o.get('score', 0.0)), 'pos': o.get('pos'),
-                    'centroid': o.get('centroid'), 'area': int(o.get('area', 0) or 0)}
+                    'centroid': o.get('centroid'), 'area': int(o.get('area', 0) or 0),
+                    'confirmed': bool(o.get('confirmed', False))}
             best = out.get(p)
-            key = (cand['pos'] is not None, cand['score'])
-            if best is None or key > (best['pos'] is not None, best['score']):
+            key = (cand['confirmed'], cand['pos'] is not None, cand['score'])
+            if best is None or key > (best['confirmed'], best['pos'] is not None, best['score']):
                 cand['count'] = best['count'] if best else 0
                 out[p] = cand
         for p, c in per_frame.items():
@@ -156,16 +164,62 @@ def aggregate_detections(frames: List[List[dict]], prompts: List[str],
     return out
 
 
-def floor_ratio(frames: List[List[dict]], floor_prompt: str, width: int,
+def floor_ratio(frames: List[List[dict]], floor_prompt, width: int,
                 height: int) -> Optional[float]:
-    """数フレームのうち、床 (floor_prompt) の面積の合計が最大のものの、画像に占める割合。"""
+    """数フレームのうち、床 (floor_prompt またはそのリスト) の面積の合計が最大のものの、画像に占める割合。"""
     if width <= 0 or height <= 0:
+        return None
+    if isinstance(floor_prompt, str):
+        targets = {normalize_name(floor_prompt)}
+    else:
+        targets = {normalize_name(p) for p in floor_prompt if normalize_name(p)}
+    if not targets:
         return None
     best = None
     for objs in frames:
         area = sum(int(o.get('area', 0) or 0) for o in objs
-                   if normalize_name(o.get('prompt', '')) == floor_prompt)
+                   if normalize_name(o.get('prompt', '')) in targets)
         best = area if best is None else max(best, area)
     if best is None:
         return None
     return round(min(1.0, best / float(width * height)), 3)
+
+
+def prompt_area_ratio(objs: List[dict], prompts, width: int, height: int,
+                      min_score: float = 0.0) -> float:
+    """1 フレームの SAM3 検出結果のうち、指定プロンプト群の合計面積が画像に占める割合 [0.0..1.0]。
+
+    LiDAR 構造変化トリガの前段で、人・移動物が大きく映っている場合に誤発火を抑えるゲートに使う。
+    """
+    if width <= 0 or height <= 0 or not objs:
+        return 0.0
+    targets = {normalize_name(p) for p in prompts if normalize_name(p)}
+    if not targets:
+        return 0.0
+    area = sum(int(o.get('area', 0) or 0) for o in objs
+               if normalize_name(o.get('prompt', '')) in targets
+               and float(o.get('score', 0.0)) >= min_score)
+    return round(min(1.0, area / float(width * height)), 3)
+
+
+def min_prompt_distance(objs: List[dict], prompts, min_score: float = 0.0) -> Optional[float]:
+    """1 フレームの SAM3/YOLOE 検出結果のうち、指定プロンプト群の 3D 水平距離の最小値 [m]。
+
+    3D 位置 (pos=[x, y, z]) が付いた検出が無ければ None。
+    """
+    if not objs:
+        return None
+    targets = {normalize_name(p) for p in prompts if normalize_name(p)}
+    if not targets:
+        return None
+    best = None
+    for o in objs:
+        if (normalize_name(o.get('prompt', '')) not in targets or
+                float(o.get('score', 0.0)) < min_score):
+            continue
+        pos = o.get('pos')
+        if not pos or len(pos) < 2:
+            continue
+        d = math.hypot(float(pos[0]), float(pos[1]))
+        best = d if best is None else min(best, d)
+    return round(best, 3) if best is not None else None

@@ -1,45 +1,116 @@
-# 地図作り (vlm_topo_nav map_builder) の設定。説明は map_builder.py の先頭と
-# README/src__vlm_topo_nav__README.md を参照。
+# 地図作り (vlm_topo_nav map_builder) の設定。
+# 各種しきい値・プロンプト・フィルタ条件はこの YAML で調整できます (Python コードの編集は不要)。
+# 説明は README/src__vlm_topo_nav__README.md を参照。
 vlm_topo_map_builder:
   ros__parameters:
+    # ------------------------------------------------------------ 保存先・トピック
     map_dir: /ros2_ws/maps/vlm_topo_nav
     map_name: ""                 # 空なら日時。同じ名前 + resume: true で続きから
     resume: false                # odom の原点が前回と同じとき (Kobuki を再起動していない) だけ使う
     odom_topic: /odom
+    odom_mode: topic             # topic (/odom を使う) | manual (人力 odom: builder_cli で d/t 入力)
     frame: odom
     image_topic: /camera/camera/color/image_raw
     image_topic_type: auto
+
+    # ------------------------------------------------------------ ノード記録トリガ (距離・角度・LiDAR構造変化)
     auto_capture: true
-    node_spacing: 7.0            # [m] 自動で記録する間隔
+    node_spacing: 7.0            # [m] 自動で記録する最大間隔 (直線区間)
+    node_yaw_deg: 45.0           # [deg] この角度以上曲がったら記録 (0 以下で無効)
+    min_yaw_move_dist: 0.3       # [m] 旋回トリガを発火させる最小移動距離
+    structure_trigger: true      # LiDAR の開口部や空きの急変 (分岐・出入口) で自動記録する
+    min_structure_move_dist: 1.0 # [m] 構造変化トリガを発火させる最小移動距離
+    structure_hold_sec: 1.0      # [s] 構造変化がこの時間続いて初めて発火 (横切る人への誤反応防止)
+    structure_check_interval: 0.5  # [s] LiDAR 構造変化をチェックする周期
+    structure_free_ratio: 2.0    # 前/左/右の空き距離が何倍以上変わったら構造変化とみなすか
+    structure_free_min_diff: 1.5 # [m] 構造変化とみなす空き距離の最小差分
+    structure_free_cap: 8.0      # [m] 空き距離の比較上限 (遠方の微小差で反応しないため)
+
+    # ------------------------------------------------------------ 再訪 (ループ閉じ) 判定
     revisit_radius: 0.6          # [m] 既存ノードにこれより近ければ新しく作らずつなぐ
-    still_linear: 0.02           # [m/s] 止まっているとみなす速さ
-    still_angular: 0.05          # [rad/s]
-    still_hold_sec: 0.5
+    revisit_yaw_deg: 60.0        # [deg] 再訪とみなす向きの許容差 (逆向き往復で別視点にする)
+    revisit_observe: true        # 再訪したときに止まって目印を SAM3 で探し直すか
+    revisit_leave_margin: 0.4    # [m] 止まらずに revisit_radius + これだけ離れたら見直しを飛ばす
+
+    # ------------------------------------------------------------ 停止判定
+    still_linear: 0.02           # [m/s] 止まっているとみなす並進速度
+    still_angular: 0.05          # [rad/s] 止まっているとみなす角速度
+    still_hold_sec: 0.5          # [s] 停止状態がこの時間続いたら撮影する
+
+    # ------------------------------------------------------------ VLM ラベル付け
     llm_timeout: 120.0
     llm_max_tokens: 200
     llm_temperature: 0.1
     llm_max_width: 640
     llm_retries: 1
     max_objects: 6
+    max_signs: 5
+    # VLM が挙げても目印にしない語 (人・移動物・広すぎる背景)
+    ignore_objects:
+      - person
+      - people
+      - man
+      - woman
+      - human
+      - robot
+      - floor
+      - ground
+      - pavement
+      - sidewalk
+      - road
+      - street
+      - wall
+      - ceiling
+      - sky
+      - cloud
+      - light
+      - shadow
+      - room
+      - building
+      - building facade
+      - structure
+      - exterior
+      - interior
+      - area
+      - space
+      - background
+
+    # ------------------------------------------------------------ SAM3 物体検出・床判定
     sam3_prompts_topic: /object_name_list
     sam3_objects_topic: /sam3/objects
     sam3_list_topic: /sam3/object_list
     detect_frames: 4
     detect_timeout: 15.0
-    detect_switch_sec: 1.0
+    detect_switch_sec: 1.5       # [s] プロンプト変更後に結果を捨てる時間 (SAM3 確定 ~1.5s を考慮)
+    detect_empty_wait: 7.0       # [s] hybrid で最初の数秒間 0 件が返る場合に待つ上限
+    detect_wait_confirmed: true  # SAM3 確定済み (confirmed=true) が来るまで待つ
+    detect_confirm_timeout: 4.5  # [s] confirmed を待つ上限
     detect_min_score: 0.3
     detect_floor: true
     floor_prompt: floor
+    floor_prompts: [floor, pavement]  # 屋内 (floor) / 屋外タイル (pavement) の両対応
     # SAM3 の 3D 位置の基準 (アームの base_link) の、Kobuki (base_footprint) から見た [x, y, yaw]。
     # base_footprint -> base_link の tf を作るまでの仮の値。実測して合わせる
     arm_base_offset: [0.0, 0.0, 0.0]
-    # LiDAR (URG): 各ノードと再訪時に、方向ごとの空き・開口部・間引いた距離を記録する
+
+    # ------------------------------------------------------------ SAM3 画像ゲート (LiDAR 誤検知の抑制)
+    # 待機(走行)中に SAM3/YOLOE で人・移動物を監視し、画像面積が大きい or 3D 距離が近ければ LiDAR 構造変化トリガを棄却する
+    dynamic_gate_enable: true
+    dynamic_gate_prompts: [person]    # 監視する動的物体 (例: [person, cart, bicycle])
+    dynamic_gate_max_ratio: 0.12      # 画像面積のこの割合以上を占めていたら「人による遮蔽」とみなして棄却
+    dynamic_gate_max_dist: 2.5        # [m] 3D 水平距離がこの値以下でも棄却 (0 以下で距離判定を無効)
+    dynamic_gate_min_score: 0.3
+    dynamic_gate_max_age: 2.0         # [s] これより古い SAM3 結果はゲートに使わない
+
+    # ------------------------------------------------------------ LiDAR (URG) 特徴・自己遮蔽フィルタ
     scan_topic: /scan
     scan_yaw_offset: 0.0         # [rad] URG の 0° がロボットの前から回っている角度 (左 +)。逆向きに付けたら 3.1416
     scan_max_age: 1.0
     scan_step_deg: 2.0
+    scan_strip_width: 0.4        # [m] 前/左/右/後の空きを測る帯の幅 (ロボット幅)
+    scan_free_quantile: 0.1      # 左前/右前の扇形で使う距離の分位点
+    scan_min_valid_range: 0.25   # [m] 機体の支柱など自己遮蔽を除外する最小距離
+    scan_ignore_sectors: [0.0, 0.0]  # 固定遮蔽角度 [lo1, hi1, ...] (例: [-95.0, -70.0, 90.0, 100.0])
     scan_open_depth: 2.0         # [m] これより遠くまで抜けている所を開口部 (分かれ道・ドア) とみなす
     scan_open_min_width: 0.6     # [m]
-    # 既存ノードに戻ってきたら、止まって目印を SAM3 で探し直す (見えた/見えなかった回数を数える)
-    revisit_observe: true
-    revisit_leave_margin: 0.4    # [m] 止まらずに revisit_radius + これだけ離れたら見直しを飛ばす
+    scan_open_max_gap: 2         # 開口部内で許容する連続欠損点数 (1 点ノイズによる分裂防止)

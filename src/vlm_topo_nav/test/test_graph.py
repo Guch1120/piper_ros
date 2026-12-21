@@ -3,8 +3,8 @@ import math
 import pytest
 
 from vlm_topo_nav import labeling, scanfeat
-from vlm_topo_nav.graph import (Landmark, Pose2D, StillDetector, TopoGraph, capture_decision,
-                                odom_position, yaw_from_quat)
+from vlm_topo_nav.graph import (Landmark, Pose2D, StillDetector, TopoGraph, angle_diff,
+                                capture_decision, capture_trigger, odom_position, yaw_from_quat)
 
 
 def _line_graph():
@@ -177,3 +177,102 @@ def test_scan_summary_corridor():
 def test_clean_ranges():
     assert scanfeat.clean_ranges([float('nan'), float('inf'), 0.01, 1.5, 40.0], 0.02, 30.0) == \
         [None, 30.0, None, 1.5, 30.0]
+    # min_valid_range で機体支柱などの極近距離点を除外
+    assert scanfeat.clean_ranges([0.10, 0.24, 0.25, 1.0], 0.02, 30.0, min_valid_range=0.25) == \
+        [None, None, 0.25, 1.0]
+
+
+def test_capture_trigger_yaw_and_structure():
+    g = _line_graph()  # N0..N3 はすべて yaw=0.0
+    last = Pose2D(3.0, 0.0, 0.0)
+    # 同じ場所 (N1) に逆向き (180°) で戻ってきた場合: revisit_yaw_rad 指定なら別視点 ('new')
+    assert capture_trigger(g, Pose2D(1.1, 0.0, math.pi), last, 1.0, 0.6,
+                           revisit_yaw_rad=math.radians(60.0)) == ('new', None, 'distance')
+    # 同じ向き (20° 差) なら revisit
+    assert capture_trigger(g, Pose2D(1.1, 0.0, math.radians(20.0)), last, 1.0, 0.6,
+                           revisit_yaw_rad=math.radians(60.0)) == ('revisit', 1, 'distance')
+    # 距離未満でも 45° 以上曲がって min_yaw_move_dist 以上動けば 'turn' (直前ノード N3 は誤再訪除外)
+    assert capture_trigger(g, Pose2D(3.4, 0.0, math.radians(50.0)), last, 2.0, 0.6,
+                           revisit_yaw_rad=math.radians(60.0),
+                           yaw_spacing_rad=math.radians(45.0),
+                           min_yaw_move_dist=0.3, current_id=3) == ('new', None, 'turn')
+    # 移動距離が min_yaw_move_dist 未満ならその場旋回として発火しない
+    assert capture_trigger(g, Pose2D(3.1, 0.0, math.radians(50.0)), last, 2.0, 0.6,
+                           yaw_spacing_rad=math.radians(45.0),
+                           min_yaw_move_dist=0.3) == ('none', None, '')
+    # LiDAR 構造変化トリガ
+    assert capture_trigger(g, Pose2D(4.2, 0.0, 0.0), last, 5.0, 0.6,
+                           scan_changed=True, min_scan_move_dist=1.0) == ('new', None, 'structure')
+
+
+def test_edge_motion_and_undo(tmp_path):
+    g = TopoGraph()
+    g.add_node(Pose2D(0.0, 0.0, 0.0), place='start')
+    g.add_node(Pose2D(2.0, 1.0, math.pi / 2), place='corner')
+    e = g.connect(0, 1, path_length=2.85, delta_yaw=1.57)
+    assert e.path_length == pytest.approx(2.85) and e.delta_yaw == pytest.approx(1.57)
+    assert angle_diff(math.radians(-170), math.radians(170)) == pytest.approx(math.radians(20))
+    path = str(tmp_path / 'v3.json')
+    g.save(path)
+    h = TopoGraph.load(path)
+    assert h.edges[0].path_length == pytest.approx(2.85)
+    removed, fallback = h.remove_last_node()
+    assert removed.id == 1 and fallback == 0 and len(h.nodes) == 1 and len(h.edges) == 0
+
+
+def test_scan_self_occlusion_gap_and_structure_change():
+    rs = _corridor_scan()
+    # 左の開口部 (+90° 付近) に機体支柱 (0.10 m) が 2 本映り込んだケース
+    rs_occ = list(rs)
+    rs_occ[120 + 90] = 0.10
+    rs_occ[120 + 91] = 0.11
+    # min_valid_range なしだと左が 0.10 m になり開口部も分裂する
+    s_bad = scanfeat.scan_summary(rs_occ, math.radians(-120), math.radians(1), 0.02, 30.0,
+                                  min_valid_range=0.0, open_max_gap=0)
+    assert s_bad['free']['left'] == pytest.approx(0.10, abs=0.02)
+    # min_valid_range=0.25 と max_gap=2 で支柱を除去して開口部を復元
+    s_ok = scanfeat.scan_summary(rs_occ, math.radians(-120), math.radians(1), 0.02, 30.0,
+                                 min_valid_range=0.25, open_max_gap=2)
+    assert s_ok['free']['left'] > 3.5
+    lefts = [o for o in s_ok['openings'] if 60 < o['bearing_deg'] < 120]
+    assert len(lefts) == 1 and lefts[0]['width_m'] == pytest.approx(1.0, abs=0.15)
+    # 構造変化の検出 (開口部の数や空きが大きく変化)
+    s_closed = {'free': {'front': 6.0, 'left': 1.0, 'right': 1.0}, 'openings': [{'bearing_deg': 0.0}]}
+    assert scanfeat.scan_structure_changed(s_closed, s_ok)
+    assert not scanfeat.scan_structure_changed(s_ok, s_ok)
+
+
+def test_labeling_outdoor_ignore_and_multi_floor():
+    reply = '{"place": "outdoor plaza", "objects": ["building", "pavement", "bench", "stairs", "sky"]}'
+    _, _, names, _ = labeling.parse_label(reply, 6)
+    assert names == ['bench', 'stairs']
+    # YAML 側から custom ignore を渡した場合
+    _, _, custom_names, _ = labeling.parse_label(reply, 6, ignore=('sky',))
+    assert 'building' in custom_names and 'sky' not in custom_names
+    frames = [[{'prompt': 'pavement', 'score': 0.8, 'area': 5000}]]
+    assert labeling.floor_ratio(frames, ['floor', 'pavement'], 100, 100) == pytest.approx(0.5)
+
+
+def test_dynamic_gate_prompt_area_ratio():
+    objs = [
+        {'prompt': 'person', 'score': 0.8, 'area': 1000, 'pos': [2.0, 0.0, 0.5]},
+        {'prompt': 'person', 'score': 0.6, 'area': 500, 'pos': [1.2, 0.5, 0.5]},
+        {'prompt': 'person', 'score': 0.1, 'area': 4000, 'pos': [0.5, 0.0, 0.5]},  # スコア不足で除外
+        {'prompt': 'door', 'score': 0.9, 'area': 3000, 'pos': [0.8, 0.0, 0.5]},    # 対象外プロンプト
+    ]
+    assert labeling.prompt_area_ratio(objs, ['person'], 100, 100, min_score=0.3) == pytest.approx(0.15)
+    assert labeling.prompt_area_ratio(objs, ['cart'], 100, 100, min_score=0.3) == 0.0
+    assert labeling.prompt_area_ratio(objs, ['person'], 0, 0, min_score=0.3) == 0.0
+    # 3D 水平距離の最小値 (1.2, 0.5 -> 1.3m)
+    assert labeling.min_prompt_distance(objs, ['person'], min_score=0.3) == pytest.approx(1.3)
+    assert labeling.min_prompt_distance(objs, ['cart'], min_score=0.3) is None
+
+
+def test_aggregate_prefers_confirmed():
+    frames = [
+        [{'prompt': 'door', 'score': 0.95, 'pos': [1.0, 0.0, 0.5], 'confirmed': False}],
+        [{'prompt': 'door', 'score': 0.70, 'pos': [1.5, 0.1, 0.5], 'confirmed': True}],
+    ]
+    agg = labeling.aggregate_detections(frames, ['door'], min_score=0.3)
+    assert agg['door']['confirmed'] is True
+    assert agg['door']['pos'] == [1.5, 0.1, 0.5]

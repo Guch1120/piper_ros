@@ -17,8 +17,8 @@ nav2 の細かい地図ではなく、「どの場所の先にどの場所があ
 keyop で Kobuki を走らせながら記録します。
 
 1. **記録するタイミング**
-   - 自動: 最後に記録した地点から `node_spacing`(1.0 m)離れたとき。既存のノードから `revisit_radius`(0.6 m)以内なら、新しく作らずにそのノードへつなぐだけにします(同じ場所に戻ってきたとき)。
-   - 手動: builder_cli で Enter を押したとき。文章を入れて Enter を押すと、VLM へのヒントになります(例: `lab entrance`)。
+   - 自動: 最後に記録した地点から `node_spacing`(既定 2.0 m)離れたとき、**曲がり角**(`node_yaw_deg`: 45° 以上旋回して 0.3 m 以上移動)、または **LiDAR の空間構造変化**(開口部の増減や前・左右の空きの急変)。既存のノードから `revisit_radius`(0.6 m)以内かつ**向きも近い**(`revisit_yaw_deg`: 60° 以内)なら、新しく作らずにそのノードへつなぐだけにします(逆向きに往復したときは別視点のノードとして記録します)。
+   - 手動: builder_cli で Enter を押したとき。文章を入れて Enter を押すと、VLM へのヒントになります(例: `lab entrance`)。直前の記録を取り消したいときは `u` + Enter。
 2. **停止を待つ。** `/odom` の速度がほぼ 0 の状態が 0.5 秒続くまで撮りません。builder_cli に「停止待ち」と出て、ベルが鳴ります。
 3. **LiDAR の形を取る。** 止まった時点の URG(`/scan`)から、方向ごとの空き(前・左・右・後はロボット幅 0.4 m の帯で一番近い点まで、左前・右前は扇形)、開口部(2 m 以上抜けていて幅 0.6 m 以上の所: 廊下の分かれ道・開いたドアなど)、2° ごとに間引いた距離を記録します。
 4. **VLM がラベルを付ける。** 場所の名前・一文の説明・目印になる物(最大 6 個、英語の名詞)・表示の文字(`signs`: 案内板・部屋の札などの文字をそのまま。読めなければ空)を答えます。人・床・壁などは目印から除きます。
@@ -108,7 +108,8 @@ ros2 run vlm_topo_nav builder_cli
 |---|---|
 | Enter | いまの場所を記録(止まってから撮影) |
 | 文章 + Enter | ヒント付きで記録 |
-| `a` + Enter | 距離による自動記録の ON / OFF |
+| `a` + Enter | 自動記録(距離・旋回・構造変化)の ON / OFF |
+| `u` + Enter | 最後に記録したノードを取り消し(undo) |
 | Ctrl-C | 終了 |
 
 ## トピック
@@ -149,18 +150,43 @@ ros2 run vlm_topo_nav builder_cli
 
 ## 主な設定(`src/vlm_topo_nav/config/map_builder.yaml`)
 
+各種しきい値・除外語・LiDAR フィルタ・画像ゲートはすべて [map_builder.yaml](file:///home/guch1/ssd_yamaguchi/piper_ros/src/vlm_topo_nav/config/map_builder.yaml) にまとめてあります(Python コードを直接編集せず、この YAML または `config:=/path/to/custom.yaml` で変更できます)。
+
 | パラメータ | 既定 | 意味 |
 |---|---|---|
-| `node_spacing` | 1.0 | 自動で記録する間隔 [m] |
-| `revisit_radius` | 0.6 | 既存ノードにこれより近ければ、新しく作らずにつなぐ [m] |
+| `node_spacing` | 2.0 | 自動で記録する最大間隔 [m] |
+| `node_yaw_deg` / `min_yaw_move_dist` | 45.0 / 0.3 | 曲がり角で自動記録する旋回角 [deg] と最小移動距離 [m] |
+| `structure_trigger` / `min_structure_move_dist` / `structure_hold_sec` | true / 1.0 / 1.0 | LiDAR の空間構造変化で自動記録するか / 最小移動距離 [m] / 変化の持続時間 [s](横切る人への誤反応防止) |
+| `revisit_radius` / `revisit_yaw_deg` | 0.6 / 60.0 | 既存ノードへの再訪とみなす距離 [m] と向きの許容差 [deg] |
 | `still_linear` / `still_angular` / `still_hold_sec` | 0.02 / 0.05 / 0.5 | 「止まっている」とみなす条件 |
-| `max_objects` | 6 | VLM に挙げさせる目印の数の上限 |
-| `detect_frames` / `detect_timeout` | 4 / 15.0 | SAM3 の結果を集めるフレーム数と、待つ時間の上限 |
+| `max_objects` / `max_signs` / `ignore_objects` | 6 / 5 / リスト | VLM に挙げさせる目印・表示文字の上限と、SAM3 に渡さない除外語(人・背景など) |
+| `detect_frames` / `detect_timeout` / `detect_wait_confirmed` | 4 / 15.0 / true | SAM3 の結果を集めるフレーム数 / 上限時間 / SAM3 確定済み(`confirmed`)を待って優先するか |
 | `detect_min_score` | 0.3 | これより低いスコアの検出は捨てる |
+| `floor_prompts` | `[floor, pavement]` | 床割合を測る SAM3 プロンプト(屋内/屋外両対応) |
+| `dynamic_gate_enable` / `dynamic_gate_prompts` / `dynamic_gate_max_ratio` / `dynamic_gate_max_dist` | true / `[person]` / 0.12 / 2.5 | SAM3/YOLOE 画像ゲート: 待機(走行)中に人・移動物を監視し、画像面積が大きい or 3D 距離が近ければ LiDAR 構造変化トリガを棄却 |
 | `arm_base_offset` | `[0, 0, 0]` | Kobuki から見たアームの base_link の位置 |
 | `scan_topic` / `scan_yaw_offset` | `/scan` / 0.0 | URG のトピックと、取り付けの向き [rad](逆向きなら 3.1416) |
-| `scan_open_depth` / `scan_open_min_width` | 2.0 / 0.6 | 開口部とみなす奥行きと幅 [m] |
+| `scan_min_valid_range` / `scan_ignore_sectors` | 0.25 / `[0, 0]` | 機体の支柱や非常停止カバーなど自己遮蔽を除外する最小距離 [m] と固定角度マスク |
+| `scan_open_depth` / `scan_open_min_width` / `scan_open_max_gap` | 2.0 / 0.6 / 2 | 開口部とみなす奥行き・幅 [m] と許容する欠損点数 |
 | `revisit_observe` / `revisit_leave_margin` | true / 0.4 | 再訪したときに止まって目印を見直すか / 止まらずに離れたとみなす余裕 [m] |
+
+### LiDAR の自己遮蔽(非常停止ボタンのカバー・支柱など)の調整方法
+
+ロボットのフレーム・支柱・非常停止ボタンのカバーなどが URG(`/scan`)に映り込むと、`LiDAR: F.. L.. R..` の左右の空きが常に 0.1〜0.4 m 程度に潰れ、開口部や構造変化の判定が狂います。ハードウェア構成を変えたときは、[config/map_builder.yaml](file:///home/guch1/ssd_yamaguchi/piper_ros/src/vlm_topo_nav/config/map_builder.yaml) の次の 2 つを調整してください。
+
+1. **近距離を一括で除外する(`scan_min_valid_range`)**
+   - 既定は `0.25` m。この距離未満の反射は機体自身とみなして無視します。
+   - 機体部品が 0.1〜0.2 m 付近に映る場合はこれだけで解消します。
+2. **特定の角度だけマスクする(`scan_ignore_sectors`)**
+   - 0.3〜0.5 m 付近の部品(非常停止カバーやアーム支柱など)を `scan_min_valid_range` で切ると、本来の近い壁も見えなくなってしまいます。特定の角度だけ映り込む場合は、`[開始角, 終了角, ...]`(ロボット基準 [deg]、前が 0°、左が +、右が -)で指定します。
+   - 例: 右側 `-95°〜-70°` と左側 `+90°〜+100°` を無視したい場合:
+     ```yaml
+     scan_ignore_sectors: [-95.0, -70.0, 90.0, 100.0]
+     ```
+   - 確認方法: 広い場所で 1 回記録し、builder_cli に出る `LiDAR: F.. L.. R..` が実際の空き距離と合っているかを見ます(あるいは `graph.json` の `scan.ranges` で常に小さく出ている角度を確認します)。
+   - 開口部の途中で 1〜2 点がマスクされても、`scan_open_max_gap`(既定 `2`)により開口部は分裂しません。
+
+※ 起動時の引数で別 YAML を渡すこともできます(`config:=/path/to/custom.yaml`)。また、人の集団などによる LiDAR の誤検知は、待機中に SAM3 で `person` 等を監視する**画像ゲート(`dynamic_gate_enable: true`)**と持続判定(`structure_hold_sec: 1.0`)で自動抑制されます。さらに厳しく抑えたい場合は `dynamic_gate_prompts: [person, cart, bicycle]` に増やすか、`structure_trigger: false` にしてください。
 
 ## 確認済み(2026-11-29、NUC、隔離ドメイン 77)
 

@@ -42,12 +42,12 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sam3_bridge.msg import Sam3ObjectArray, StringArray
 from sensor_msgs.msg import CompressedImage, Image, LaserScan
-from std_msgs.msg import Bool, String
+from std_msgs.msg import Bool, Empty, String
 from visualization_msgs.msg import Marker, MarkerArray
 
 from vlm_agent.imageutil import to_jpeg
 from vlm_topo_nav import handodom, labeling, scanfeat
-from vlm_topo_nav.graph import (Landmark, Pose2D, StillDetector, TopoGraph, capture_decision,
+from vlm_topo_nav.graph import (Landmark, Pose2D, StillDetector, TopoGraph, capture_trigger,
                                 odom_position, yaw_from_quat)
 
 
@@ -67,8 +67,18 @@ class MapBuilder(Node):
             'image_topic': '/camera/camera/color/image_raw',
             'image_topic_type': 'auto',        # auto | raw | compressed
             'auto_capture': True,
-            'node_spacing': 1.0,               # [m] 自動で記録する間隔
+            'node_spacing': 2.0,               # [m] 自動で記録する最大間隔
+            'node_yaw_deg': 45.0,              # [deg] この角度以上曲がったら記録 (0 以下で無効)
+            'min_yaw_move_dist': 0.3,          # [m] 旋回トリガを発火させる最小移動距離
+            'structure_trigger': True,         # LiDAR の開口部や空きの急変で自動記録する
+            'min_structure_move_dist': 1.0,    # [m] 構造変化トリガを発火させる最小移動距離
+            'structure_hold_sec': 1.0,         # [s] 構造変化がこの時間続いて初めて発火 (横切る人への誤反応防止)
+            'structure_check_interval': 0.5,   # [s] LiDAR 構造変化をチェックする周期
+            'structure_free_ratio': 2.0,       # 空き距離の急変とみなす倍率
+            'structure_free_min_diff': 1.5,    # [m] 空き距離の急変とみなす最小差分
+            'structure_free_cap': 8.0,         # [m] 空き距離の比較上限
             'revisit_radius': 0.6,             # [m] 既存ノードにこれより近ければ新しく作らない
+            'revisit_yaw_deg': 60.0,           # [deg] 再訪とみなす向きの許容差 (180 以上で向き不問)
             'still_linear': 0.02,              # [m/s] これ以下を「止まっている」とする
             'still_angular': 0.05,             # [rad/s]
             'still_hold_sec': 0.5,             # 止まった状態がこの時間続いたら撮る
@@ -80,18 +90,30 @@ class MapBuilder(Node):
             'llm_max_width': 640,
             'llm_retries': 1,                  # 応答が読めなかったときに聞き直す回数
             'max_objects': 6,
+            'max_signs': 5,
+            'ignore_objects': list(labeling.DEFAULT_IGNORE),
             'sam3_prompts_topic': '/object_name_list',
             'sam3_objects_topic': '/sam3/objects',
             'sam3_list_topic': '/sam3/object_list',
             'detect_frames': 4,                # この数のフレームを集めて代表を選ぶ
             'detect_timeout': 15.0,
-            'detect_switch_sec': 1.0,          # プロンプトを変えてから、この時間の結果は捨てる
+            'detect_switch_sec': 1.5,          # プロンプトを変えてから、この時間の結果は捨てる (SAM3 確定待ち)
             # 検出が 1 つも無い結果だけ集まっても、この秒数 (プロンプトを渡してから) までは待つ。
             # SAM3 サーバが MODE=hybrid だと、プロンプトを変えて最初の約 5 秒は「検出 0 個」を返すため
             'detect_empty_wait': 7.0,
+            'detect_wait_confirmed': True,     # SAM3 確定済み (confirmed=True) が来るまで待つ
+            'detect_confirm_timeout': 4.5,     # [s] confirmed を待つ上限 (見つからない物で詰まらないため)
             'detect_min_score': 0.3,
             'detect_floor': True,
             'floor_prompt': 'floor',
+            'floor_prompts': ['floor', 'pavement'],  # 屋内/屋外両対応の床プロンプト (空なら floor_prompt を使用)
+            # SAM3 画像ゲート: 待機(走行)中に人・移動物を監視し、LiDAR 構造変化の誤検知を抑える
+            'dynamic_gate_enable': True,
+            'dynamic_gate_prompts': ['person'],
+            'dynamic_gate_max_ratio': 0.12,    # 画像面積のこの割合以上なら LiDAR 構造変化を棄却
+            'dynamic_gate_max_dist': 2.5,      # [m] 3D 距離がこの値以下でも LiDAR 構造変化を棄却 (0 以下で無効)
+            'dynamic_gate_min_score': 0.3,
+            'dynamic_gate_max_age': 2.0,
             # 位置の基準 (sam3_bridge_node の world_frame、アームの base_link) の、Kobuki
             # (odom の子フレーム) から見た [x, y, yaw]。base_footprint -> base_link の tf が無いので与える
             'arm_base_offset': [0.0, 0.0, 0.0],
@@ -100,8 +122,13 @@ class MapBuilder(Node):
             'scan_yaw_offset': 0.0,            # [rad] LiDAR の 0° がロボットの前から回っている角度 (左 +)
             'scan_max_age': 1.0,               # [s] これより古い scan は使わない
             'scan_step_deg': 2.0,              # 生の距離を残す間隔
+            'scan_strip_width': 0.4,           # [m] 前/左/右/後の帯の幅 (ロボット幅)
+            'scan_free_quantile': 0.1,         # 左前/右前の扇形で使う分位点
+            'scan_min_valid_range': 0.25,      # [m] 機体の自己遮蔽を除外する最小有効距離
+            'scan_ignore_sectors': [0.0, 0.0], # 支柱などの固定遮蔽角度 [lo1, hi1, lo2, hi2, ...] (lo==hi なら無視)
             'scan_open_depth': 2.0,            # [m] これより遠くまで抜けている所を開口部とみなす
             'scan_open_min_width': 0.6,        # [m] 開口部とみなす最小の幅
+            'scan_open_max_gap': 2,            # 開口部内で許容する連続欠損点数
             # 再訪したときに止まって目印を探し直す
             'revisit_observe': True,
             'revisit_leave_margin': 0.4,       # [m] 止まる前に revisit_radius + これだけ離れたら見直さない
@@ -140,12 +167,19 @@ class MapBuilder(Node):
         self.hand_pose = Pose2D(0.0, 0.0, 0.0)     # 人力 odom の今の姿勢 (manual のとき)
         self.pending_ops = []                      # 前の記録から入力された動き ([['t', 度], ['d', m]])
         self.current = None            # 今いる (最後に記録 / 再訪した) ノード id
-        self.last_pose = None          # そのときの姿勢 (自動記録の距離の基準)
+        self.last_pose = None          # そのときの姿勢 (自動記録の距離・角度の基準)
+        self.last_scan = None          # そのときの LiDAR 特徴 (構造変化トリガの基準)
+        self.prev_odom_pose = None     # 直前 odom の姿勢 (エッジの道のり・累積旋回角を積算)
+        self.seg_dist = 0.0            # 最後のノードからの累積走行距離 [m]
+        self.seg_dyaw = 0.0            # 最後のノードからの累積旋回角 [rad]
+        self.last_struct_check = 0.0   # LiDAR 構造変化チェックの最終時刻
+        self.struct_since = None       # 構造変化が続いている開始時刻 (横切る人の誤反応防止)
         if self.manual_odom and self.graph.nodes:     # 続きから: 最後のノードの姿勢から人力 odom を始める
             last = self.graph.nodes[max(self.graph.nodes)]
             self.hand_pose = Pose2D(last.pose.x, last.pose.y, last.pose.yaw)
             self.odom = (self.hand_pose, 0.0, 0.0, time.monotonic())
             self.current, self.last_pose = last.id, self.hand_pose
+            self.last_scan = last.scan
             self.get_logger().info('人力 odom: 最後のノード %d (%.2f, %.2f, %.0f°) から続けます'
                                    % (last.id, last.pose.x, last.pose.y, math.degrees(last.pose.yaw)))
         self.busy = False              # 記録中 (自動記録を重ねない)
@@ -154,6 +188,7 @@ class MapBuilder(Node):
         self.llm_seq = 0
         self.det_frames = None         # 収集中なら [(monotonic, objs)]
         self.det_size = (0, 0)
+        self.watch_sam3 = None         # 待機中の最新 SAM3 結果 (monotonic, objs): 画像ゲート用
         self.image = None
         self.scan = None               # (LaserScan, monotonic)
 
@@ -172,6 +207,8 @@ class MapBuilder(Node):
                                  callback_group=self.cb)
         self.create_subscription(Bool, '/vlm_topo_nav/auto', self._on_auto, 10,
                                  callback_group=self.cb)
+        self.create_subscription(Empty, '/vlm_topo_nav/undo', self._on_undo, 10,
+                                 callback_group=self.cb)
         self.create_subscription(LaserScan, str(self.p('scan_topic')), self._on_scan,
                                  qos_profile_sensor_data, callback_group=self.cb)
         topic = str(self.p('image_topic'))
@@ -184,11 +221,70 @@ class MapBuilder(Node):
 
         self.worker = threading.Thread(target=self._worker, daemon=True)
         self.worker.start()
+        self._restore_watch_prompts()
         self._publish_graph()
         self._status('ready')
         self.get_logger().info('map: %s (auto_capture=%s, spacing=%.2f m). 手動記録: '
                                'ros2 run vlm_topo_nav builder_cli で Enter'
                                % (self.graph_path, self.auto, float(self.p('node_spacing'))))
+
+    def _revisit_yaw_rad(self):
+        deg = float(self.p('revisit_yaw_deg'))
+        return None if deg >= 180.0 else math.radians(max(0.0, deg))
+
+    def _node_yaw_rad(self):
+        deg = float(self.p('node_yaw_deg'))
+        return None if deg <= 0.0 else math.radians(deg)
+
+    def _ignore_sectors(self):
+        raw = list(self.p('scan_ignore_sectors') or [])
+        out = []
+        for i in range(0, len(raw) - 1, 2):
+            lo, hi = float(raw[i]), float(raw[i + 1])
+            if lo != hi:
+                out.append((lo, hi))
+        return out
+
+    def _floor_prompts(self):
+        if not bool(self.p('detect_floor')):
+            return []
+        raw = list(self.p('floor_prompts') or [])
+        names = [labeling.normalize_name(str(x)) for x in raw]
+        names = [n for n in names if n]
+        if not names:
+            fp = labeling.normalize_name(str(self.p('floor_prompt')))
+            if fp:
+                names = [fp]
+        return names
+
+    def _dynamic_gate_prompts(self):
+        if not bool(self.p('dynamic_gate_enable')):
+            return []
+        return [labeling.normalize_name(str(x)) for x in (self.p('dynamic_gate_prompts') or [])
+                if labeling.normalize_name(str(x))]
+
+    def _restore_watch_prompts(self):
+        """記録していない待機(走行)中、SAM3 に人・移動物監視プロンプトを戻す。"""
+        prompts = self._dynamic_gate_prompts()
+        if prompts:
+            self.prompts_pub.publish(StringArray(data=prompts))
+
+    def _dynamic_gate_blocked(self, now):
+        """SAM3/YOLOE 画像ゲート: 人・移動物が大きく映っているか 3D 距離が近ければ True。"""
+        prompts = self._dynamic_gate_prompts()
+        if not prompts or self.watch_sam3 is None:
+            return False, 0.0, None
+        ts, objs = self.watch_sam3
+        if now - ts > float(self.p('dynamic_gate_max_age')):
+            return False, 0.0, None
+        min_score = float(self.p('dynamic_gate_min_score'))
+        w, h = self.det_size
+        ratio = labeling.prompt_area_ratio(objs, prompts, w, h, min_score=min_score)
+        dist = labeling.min_prompt_distance(objs, prompts, min_score=min_score)
+        max_dist = float(self.p('dynamic_gate_max_dist'))
+        by_ratio = ratio >= float(self.p('dynamic_gate_max_ratio'))
+        by_dist = max_dist > 0.0 and dist is not None and dist <= max_dist
+        return (by_ratio or by_dist), ratio, dist
 
     # ------------------------------------------------------------ callbacks
     def _on_odom(self, msg):
@@ -199,37 +295,77 @@ class MapBuilder(Node):
         now = time.monotonic()
         with self.lock:
             self.odom = (pose, lin, ang, now)
+            if self.prev_odom_pose is not None:
+                step_d = self.prev_odom_pose.distance_to(pose)
+                if step_d < 1.0:
+                    self.seg_dist += step_d
+                    self.seg_dyaw += self.prev_odom_pose.yaw_diff_to(pose)
+            self.prev_odom_pose = pose
             self.still.update(lin, ang, now)
             if not self.auto or self.busy:
                 return
             if self.last_pose is None and self.graph.nodes and self.current is None:
                 return   # resume 直後: 最初の手動記録で位置を決める
-            kind, nid = capture_decision(self.graph, pose, self.last_pose,
-                                         float(self.p('node_spacing')),
-                                         float(self.p('revisit_radius')))
+            scan_changed = False
+            if (bool(self.p('structure_trigger')) and self.last_pose is not None and
+                    self.last_scan is not None and
+                    now - self.last_struct_check >= float(self.p('structure_check_interval')) and
+                    self.last_pose.distance_to(pose) >= float(self.p('min_structure_move_dist'))):
+                self.last_struct_check = now
+                curr_scan = self._scan_features()
+                if scanfeat.scan_structure_changed(
+                        self.last_scan, curr_scan,
+                        free_ratio_thresh=float(self.p('structure_free_ratio')),
+                        free_min_diff=float(self.p('structure_free_min_diff')),
+                        free_cap=float(self.p('structure_free_cap'))):
+                    blocked, dyn_ratio, dyn_dist = self._dynamic_gate_blocked(now)
+                    if blocked:
+                        self.struct_since = None
+                        dist_s = '%.2fm' % dyn_dist if dyn_dist is not None else '-'
+                        self.get_logger().info(
+                            'structure trigger suppressed by SAM3 dynamic gate '
+                            '(ratio=%.2f, dist=%s)' % (dyn_ratio, dist_s))
+                    else:
+                        if self.struct_since is None:
+                            self.struct_since = now
+                        if now - self.struct_since >= float(self.p('structure_hold_sec')):
+                            scan_changed = True
+                else:
+                    self.struct_since = None
+            elif not bool(self.p('structure_trigger')):
+                self.struct_since = None
+            kind, nid, reason = capture_trigger(
+                self.graph, pose, self.last_pose,
+                float(self.p('node_spacing')), float(self.p('revisit_radius')),
+                revisit_yaw_rad=self._revisit_yaw_rad(),
+                yaw_spacing_rad=self._node_yaw_rad(),
+                min_yaw_move_dist=float(self.p('min_yaw_move_dist')),
+                scan_changed=scan_changed,
+                min_scan_move_dist=float(self.p('min_structure_move_dist')),
+                current_id=self.current)
             if kind == 'none':
                 return
             if kind == 'revisit':
-                prev, self.current, self.last_pose = self.current, nid, pose
+                prev = self.current
+                pl, dy = self.seg_dist, self.seg_dyaw
+                self.current, self.last_pose = nid, pose
+                self.last_scan = self.graph.nodes[nid].scan
+                self.seg_dist, self.seg_dyaw = 0.0, 0.0
+                self.struct_since = None
                 if prev is not None and prev != nid:
-                    self.graph.connect(prev, nid)
+                    self.graph.connect(prev, nid, path_length=pl, delta_yaw=dy)
                     changed = True
                 else:
                     changed = False
-                if bool(self.p('revisit_observe')):
-                    self.busy = True
-                    self.requests.put({'trigger': 'revisit', 'hint': '', 'node': nid,
-                                       'prev': prev})
+                self.busy = True
+                self.requests.put({'trigger': 'revisit', 'hint': '', 'node': nid,
+                                   'prev': prev, 'changed': changed,
+                                   'observe': bool(self.p('revisit_observe'))})
             else:
                 self.busy = True
-                self.requests.put({'trigger': 'distance', 'hint': ''})
+                self.requests.put({'trigger': reason, 'hint': ''})
                 return
-        if kind == 'revisit':
-            self.get_logger().info('revisit node %d (from %s)' % (nid, prev))
-            if changed:
-                self._save()
-            if not bool(self.p('revisit_observe')):
-                self._status('revisit', node=nid, connected_from=prev)
+        self.get_logger().info('revisit node %d (from %s, by %s)' % (nid, prev, reason))
 
     def _on_capture(self, msg):
         hint, ops, do_capture = msg.data, [], True
@@ -260,6 +396,11 @@ class MapBuilder(Node):
             self.busy = True
         self.requests.put({'trigger': 'manual', 'hint': hint})
 
+    def _on_undo(self, _msg):
+        with self.lock:
+            self.busy = True
+        self.requests.put({'trigger': 'undo', 'hint': ''})
+
     def _on_auto(self, msg):
         with self.lock:
             self.auto = bool(msg.data)
@@ -279,7 +420,12 @@ class MapBuilder(Node):
             list(m.ranges), m.angle_min, m.angle_increment, m.range_min, m.range_max,
             yaw_offset=float(self.p('scan_yaw_offset')), step_deg=float(self.p('scan_step_deg')),
             open_depth=float(self.p('scan_open_depth')),
-            open_min_width=float(self.p('scan_open_min_width')))
+            open_min_width=float(self.p('scan_open_min_width')),
+            free_quantile=float(self.p('scan_free_quantile')),
+            strip_width=float(self.p('scan_strip_width')),
+            min_valid_range=float(self.p('scan_min_valid_range')),
+            ignore_sectors=self._ignore_sectors(),
+            open_max_gap=int(self.p('scan_open_max_gap')))
 
     def _on_image(self, msg, compressed):
         self.image = (msg, compressed)
@@ -296,14 +442,17 @@ class MapBuilder(Node):
             slot[0].set()
 
     def _on_sam3(self, msg):
+        try:
+            objs = json.loads(msg.data)
+        except json.JSONDecodeError:
+            return
+        objs = objs if isinstance(objs, list) else []
+        now = time.monotonic()
         with self.lock:
-            if self.det_frames is None:
-                return
-            try:
-                objs = json.loads(msg.data)
-            except json.JSONDecodeError:
-                return
-            self.det_frames.append((time.monotonic(), objs if isinstance(objs, list) else []))
+            if self.det_frames is not None:
+                self.det_frames.append((now, objs))
+            else:
+                self.watch_sam3 = (now, objs)
 
     def _on_sam3_list(self, msg):
         self.det_size = (int(msg.width), int(msg.height))
@@ -315,20 +464,28 @@ class MapBuilder(Node):
                 req = self.requests.get(timeout=0.2)
             except queue.Empty:
                 continue
-            # 溜まった要求はまとめて 1 回 (手動があれば手動を優先)
+            # 溜まった要求はまとめて 1 回 (手動・undo があれば優先)
             while not self.requests.empty():
                 nxt = self.requests.get_nowait()
-                if nxt['trigger'] == 'manual':
+                if nxt['trigger'] in ('manual', 'undo'):
                     req = nxt
             try:
-                if req['trigger'] == 'revisit':
-                    self._observe_revisit(req['node'], req.get('prev'))
+                if req['trigger'] == 'undo':
+                    self._undo()
+                elif req['trigger'] == 'revisit':
+                    if req.get('observe', True):
+                        self._observe_revisit(req['node'], req.get('prev'))
+                    else:
+                        if req.get('changed'):
+                            self._save()
+                        self._status('revisit', node=req['node'], connected_from=req.get('prev'))
                 else:
                     self._capture(req['trigger'], req['hint'])
             except Exception as e:  # noqa: BLE001
                 self.get_logger().error('capture failed: %s: %s' % (type(e).__name__, e))
                 self._status('error', reason='%s: %s' % (type(e).__name__, e))
             finally:
+                self._restore_watch_prompts()
                 with self.lock:
                     self.busy = False
 
@@ -348,14 +505,20 @@ class MapBuilder(Node):
                 self._status('waiting_stop', trigger=trigger)
                 announced = True
             time.sleep(0.05)
-        if trigger == 'distance':
-            kind, nid = capture_decision(self.graph, pose, None, 0.0,
-                                         float(self.p('revisit_radius')))
-            if kind == 'revisit':   # 止まるまでに既存ノードの近くへ来た
+        if trigger in ('distance', 'turn', 'structure'):
+            exclude = self.current if trigger in ('turn', 'structure') else None
+            nid_near, d_near = self.graph.nearest(pose, max_yaw_diff=self._revisit_yaw_rad(),
+                                                  exclude_id=exclude)
+            if nid_near is not None and d_near <= float(self.p('revisit_radius')):   # 止まるまでに既存ノードの近く (かつ近い向き) へ来た
+                nid = nid_near
                 with self.lock:
-                    prev, self.current, self.last_pose = self.current, nid, pose
+                    prev = self.current
+                    pl, dy = self.seg_dist, self.seg_dyaw
+                    self.current, self.last_pose = nid, pose
+                    self.last_scan = self.graph.nodes[nid].scan
+                    self.seg_dist, self.seg_dyaw = 0.0, 0.0
                     if prev is not None:
-                        self.graph.connect(prev, nid)
+                        self.graph.connect(prev, nid, path_length=pl, delta_yaw=dy)
                 if bool(self.p('revisit_observe')):
                     self._observe_revisit(nid, prev, already_still=True)
                 else:
@@ -371,9 +534,10 @@ class MapBuilder(Node):
         place, desc, names, signs, reply, err = self._label(hint)
         # 4. SAM3 で位置を確かめる
         prompts = list(names)
-        floor = labeling.normalize_name(str(self.p('floor_prompt')))
-        if bool(self.p('detect_floor')) and floor not in prompts:
-            prompts.append(floor)
+        floor_list = self._floor_prompts()
+        for fp in floor_list:
+            if fp not in prompts:
+                prompts.append(fp)
         frames, det_note = [], ''
         if prompts:
             self._status('detecting', node=nid, prompts=prompts)
@@ -392,7 +556,7 @@ class MapBuilder(Node):
                                       centroid_px=d.get('centroid'), count=d.get('count', 1),
                                       area_frac=self._area_frac(d.get('area'))))
         w, h = self.det_size
-        fr = labeling.floor_ratio(frames, floor, w, h) if floor in prompts and frames else None
+        fr = labeling.floor_ratio(frames, floor_list, w, h) if floor_list and frames else None
         if err:
             desc = (desc + ' ' if desc else '') + '(VLM error: %s)' % err
         if det_note:
@@ -405,9 +569,12 @@ class MapBuilder(Node):
                                        hand_ops=list(self.pending_ops) if self.manual_odom else [])
             self.pending_ops = []
             prev = self.current
+            pl, dy = self.seg_dist, self.seg_dyaw
             if prev is not None:
-                self.graph.connect(prev, node.id)
-            self.current, self.last_pose = node.id, pose
+                self.graph.connect(prev, node.id, path_length=pl, delta_yaw=dy)
+            self.current, self.last_pose, self.last_scan = node.id, pose, scan
+            self.seg_dist, self.seg_dyaw = 0.0, 0.0
+            self.struct_since = None
         self._save()
         summary = ', '.join('%s%s' % (lm.name, '' if lm.pos_odom else '(no 3D)')
                             for lm in landmarks) or '-'
@@ -449,6 +616,14 @@ class MapBuilder(Node):
             time.sleep(0.05)
         with self.lock:
             pose = self.odom[0]
+        # 停止までに大きく向きが変わっていれば、記録時と視野が違うため見直しを飛ばす
+        max_yaw = self._revisit_yaw_rad()
+        if max_yaw is not None and abs(node.pose.yaw_diff_to(pose)) > max_yaw:
+            self.get_logger().info('revisit node %d: 向きが異なる (%.0f deg) ため見直しを飛ばします'
+                                   % (nid, math.degrees(abs(node.pose.yaw_diff_to(pose)))))
+            self._save()
+            self._status('revisit', node=nid, connected_from=prev, skipped=True)
+            return
         scan = self._scan_features()
         names = [lm.name for lm in node.landmarks]
         seen, missed = [], []
@@ -469,6 +644,28 @@ class MapBuilder(Node):
         self._status('revisit', node=nid, connected_from=prev, seen=seen, missed=missed,
                      scan=_scan_text(scan))
 
+    def _undo(self):
+        """最後に追加したノードを取り消す。"""
+        with self.lock:
+            removed, fallback = self.graph.remove_last_node()
+            if removed is None:
+                self.get_logger().info('undo: 取り消せるノードがありません')
+                self._status('ready')
+                return
+            self.current = fallback
+            if fallback is not None and fallback in self.graph.nodes:
+                self.last_pose = self.graph.nodes[fallback].pose
+                self.last_scan = self.graph.nodes[fallback].scan
+            else:
+                self.last_pose = None
+                self.last_scan = None
+            self.seg_dist, self.seg_dyaw = 0.0, 0.0
+            self.struct_since = None
+        self._save()
+        self.get_logger().info('undo: node %d ("%s") を取り消しました (current=%s)'
+                               % (removed.id, removed.place, fallback))
+        self._status('undone', removed=removed.id, place=removed.place)
+
     def _save_image(self, nid):
         img = self.image
         if img is None:
@@ -486,6 +683,10 @@ class MapBuilder(Node):
     def _label(self, hint):
         """戻り値: (place, description, objects, signs, 生の応答, エラー文 or '')"""
         max_obj = int(self.p('max_objects'))
+        max_signs = int(self.p('max_signs'))
+        ignore = tuple(labeling.normalize_name(str(x))
+                       for x in (self.p('ignore_objects') or [])
+                       if labeling.normalize_name(str(x)))
         prompt = labeling.build_label_prompt(max_obj, hint)
         reply, err = '', ''
         for _ in range(1 + int(self.p('llm_retries'))):
@@ -495,7 +696,8 @@ class MapBuilder(Node):
                 continue
             reply = resp.get('content', '')
             try:
-                place, desc, names, signs = labeling.parse_label(reply, max_obj)
+                place, desc, names, signs = labeling.parse_label(
+                    reply, max_obj, ignore=ignore, max_signs=max_signs)
                 return place, desc, names, signs, reply, ''
             except labeling.LabelError as e:
                 err = 'invalid reply: %s' % e
@@ -540,9 +742,15 @@ class MapBuilder(Node):
         return round(float(area) / float(w * h), 4)
 
     def _detect(self, prompts):
-        """SAM3 にプロンプトを渡して、detect_frames 個の結果を集める。戻り値: (frames, 注記)"""
+        """SAM3 にプロンプトを渡して、detect_frames 個の結果を集める。戻り値: (frames, 注記)
+
+        detect_wait_confirmed が有効なら、SAM3 確定済み (confirmed=True) の検出が少なくとも 1 回
+        届くまで最大 detect_confirm_timeout 秒まで待つ (プロンプト切替直後の空振り防止)。
+        """
         switch = float(self.p('detect_switch_sec'))
         need = max(1, int(self.p('detect_frames')))
+        wait_conf = bool(self.p('detect_wait_confirmed'))
+        conf_deadline = float(self.p('detect_confirm_timeout'))
         with self.lock:
             self.det_frames = []
         t0 = time.monotonic()
@@ -550,10 +758,16 @@ class MapBuilder(Node):
         deadline = t0 + float(self.p('detect_timeout'))
         try:
             while time.monotonic() < deadline:
+                now = time.monotonic()
                 with self.lock:
                     got = [objs for t, objs in self.det_frames if t >= t0 + switch]
-                if len(got) >= need and (any(got) or time.monotonic() >= t0 + float(self.p('detect_empty_wait'))):
-                    return got[-need:] if any(got) else got, ''
+                if len(got) >= need:
+                    has_any = any(got)
+                    has_confirmed = any(o.get('confirmed') for objs in got for o in objs)
+                    empty_ok = has_any or now >= t0 + float(self.p('detect_empty_wait'))
+                    conf_ok = (not wait_conf) or has_confirmed or (now - t0) >= conf_deadline
+                    if empty_ok and conf_ok:
+                        return got[-need:] if has_any else got, ''
                 time.sleep(0.05)
         finally:
             with self.lock:

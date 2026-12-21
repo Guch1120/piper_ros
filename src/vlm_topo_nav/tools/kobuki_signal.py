@@ -35,6 +35,8 @@ class KobukiSignal(Node):
                              reliability=ReliabilityPolicy.RELIABLE)
         self.create_subscription(String, '/vlm_topo_nav/status', self._on_status, latched)
         self.state = None
+        self.last_key = None
+        self.error_timer = None
         self.blink = False
         self.create_timer(0.4, self._tick)
         self.get_logger().info('Kobuki LED1/ブザーで vlm_topo_nav の状態を表示します (sound=%s)'
@@ -49,12 +51,18 @@ class KobukiSignal(Node):
 
     def _on_status(self, msg):
         try:
-            state = json.loads(msg.data).get('state')
+            st = json.loads(msg.data)
         except json.JSONDecodeError:
             return
-        if state == self.state:
+        state = st.get('state')
+        key = (state, st.get('node'), st.get('nodes'), st.get('reason'))
+        if key == self.last_key:
             return
+        self.last_key = key
         self.state = state
+        if self.error_timer is not None:
+            self.error_timer.cancel()
+            self.error_timer = None
         self.get_logger().info('state: %s' % state)
         if state == 'waiting_stop':
             self._beep(Sound.ERROR)
@@ -63,7 +71,8 @@ class KobukiSignal(Node):
         elif state == 'error':
             self._beep(Sound.BUTTON)
             self._led(Led.ORANGE)
-            threading.Timer(1.5, lambda: self._led(Led.GREEN)).start()
+            self.error_timer = threading.Timer(1.5, lambda: self._led(Led.GREEN))
+            self.error_timer.start()
             return
         self._tick()
 
