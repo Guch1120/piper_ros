@@ -71,7 +71,10 @@ class ObjectNameBridge(Node):
         self.reset_lock = threading.Lock()
 
         addr = f"{host}:{port}"
-        self.channel = grpc.insecure_channel(addr)
+        # 物体ごとのマスクを無圧縮で受け取るため、既定の4MBでは検出数が多いと受信に失敗する
+        self.channel = grpc.insecure_channel(
+            addr, options=[("grpc.max_receive_message_length", 64 * 1024 * 1024)]
+        )
         self.stub = segment_pb2_grpc.SegmentServiceStub(self.channel)
         self.bridge = CvBridge()
 
