@@ -1,32 +1,47 @@
 # コチャカ仮想ディスプレイ。server (NUC) と client (Alienware) で同じ Xpra の版を使う。
-# 更新するとき: XPRA_VERSION を変えて両方の PC で build し直す。
-FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS base
-ARG XPRA_VERSION=7.0-r0-1
+#
+# Xpra 7.0.3 は脆弱性の修正版だが、公式の apt には 7.0 までしかない (2026-12-26 時点) ため、
+# 公式の署名を確認したソースから、公式の Debian 用手順でパッケージを作る。
+# 更新するとき: https://xpra.org/src/ の署名 (.gpg) を確認し、XPRA_VERSION と XPRA_SHA256 を変える。
+# イメージのタグ (compose.server.yml と scripts/connect-display.bash) も合わせる。
+ARG UBUNTU=ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+
+FROM $UBUNTU AS xpra-build
+ARG XPRA_VERSION=7.0.3
+ARG XPRA_SHA256=2b286023f48f0fef9665f1640ad7127e90ae4c4600a19cbde7fd374c4be1d43e
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl xz-utils devscripts equivs
+RUN curl -fsSL "https://xpra.org/src/xpra-$XPRA_VERSION.tar.xz" -o /tmp/x.tar.xz \
+ && echo "$XPRA_SHA256  /tmp/x.tar.xz" | sha256sum -c - && mkdir /src && tar xf /tmp/x.tar.xz -C /src --strip-components=1
+WORKDIR /src
+RUN ln -s packaging/debian/xpra debian && sed -i 's/^#resolute://' debian/control \
+ && head -5 debian/changelog && mk-build-deps -i -r -t 'apt-get -y --no-install-recommends' debian/control
+RUN apt-get install -y python3-pip && apt-get remove -y cython3; PIP_BREAK_SYSTEM_PACKAGES=1 pip3 install --no-cache-dir cython==3.3.2
+RUN R=$(PYTHONPATH=. python3 -c 'from xpra.src_info import REVISION;print(REVISION)') && sed -i "1s/-/-r$R-/" debian/changelog && head -1 debian/changelog \
+ && DEB_BUILD_OPTIONS=nocheck dpkg-buildpackage -b -us -uc -d
+RUN mkdir /debs && mv /*.deb /debs/ && ls -la /debs
+
+FROM $UBUNTU AS base
 ARG UID=1000
 ARG GID=1000
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 TZ=Asia/Tokyo
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl tini tzdata \
- && curl -fsSL https://xpra.org/xpra.asc -o /usr/share/keyrings/xpra.asc \
- && printf 'Types: deb\nURIs: https://xpra.org/lts\nSuites: resolute\nComponents: main\nSigned-By: /usr/share/keyrings/xpra.asc\n' \
-      > /etc/apt/sources.list.d/xpra-lts.sources \
- && apt-get update && apt-get install -y --no-install-recommends \
-      xpra-common=$XPRA_VERSION xpra-codecs=$XPRA_VERSION xpra-x11=$XPRA_VERSION \
-      xauth x11-xserver-utils
+COPY --from=xpra-build /debs/xpra-common_*.deb /debs/xpra-codecs_*.deb /debs/xpra-x11_*.deb /debs/xpra-server_*.deb \
+     /debs/xpra-client_*.deb /debs/xpra-client-gtk3_*.deb /debs/
+RUN apt-get update && apt-get install -y --no-install-recommends tini tzdata xauth x11-xserver-utils \
+      /debs/xpra-common_*.deb /debs/xpra-codecs_*.deb /debs/xpra-x11_*.deb
 RUN userdel -r ubuntu 2>/dev/null; groupadd -g "$GID" display && useradd -m -u "$UID" -g "$GID" display
 
 FROM base AS client
-ARG XPRA_VERSION=7.0-r0-1
 RUN apt-get install -y --no-install-recommends \
-      xpra-client=$XPRA_VERSION xpra-client-gtk3=$XPRA_VERSION fonts-noto-cjk \
+      /debs/xpra-client_*.deb /debs/xpra-client-gtk3_*.deb fonts-noto-cjk \
  && rm -rf /var/lib/apt/lists/*
 USER display
 WORKDIR /home/display
 ENTRYPOINT ["tini", "-g", "--"]
 
 FROM base AS server
-ARG XPRA_VERSION=7.0-r0-1
 RUN apt-get install -y --no-install-recommends \
-      xpra-server=$XPRA_VERSION xvfb iproute2 procps \
+      /debs/xpra-server_*.deb xvfb iproute2 procps \
       x11-utils x11-apps mesa-utils libgl1-mesa-dri dbus-x11 \
       xfce4-session xfce4-panel xfdesktop4 xfwm4 xfce4-settings \
       fonts-noto-cjk fonts-ubuntu ubuntu-wallpapers yaru-theme-gtk yaru-theme-icon \

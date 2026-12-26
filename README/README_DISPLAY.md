@@ -99,7 +99,21 @@ Xpra が画面の更新をまとめて送る待ち時間を、次の 2 つで短
 
 ## Xpra の更新
 
-7.0 には既知の脆弱性がある (7.0.1〜7.0.3 で修正)。VNC・HTML5 などを無効にし、SSH 経由だけに絞って使っている。
-`entrypoint.bash` の `--rfb-upgrade=no` は外さないこと。
-7.0.3 が https://xpra.org/lts の apt に出たら、`docker/display/Dockerfile` の `XPRA_VERSION` (3 か所) を変え、両方の PC で
-build し直して NUC で `restart` する。
+Xpra 7.0.3 を使っている。7.0 には既知の脆弱性があるが、公式の apt には 7.0 までしかない (2026-12-26 時点) ため、
+`docker/display/Dockerfile` で公式のソースからパッケージを作っている (初回の build は数分かかる)。
+`entrypoint.bash` の `--rfb-upgrade=no` などの無効化は、修正版でも外さないこと。
+
+更新するとき:
+
+1. https://xpra.org/src/ から新しい版の `.tar.xz` と `.gpg` を取り、https://xpra.org/xpra.asc の鍵で署名を確認する。
+2. `Dockerfile` の `XPRA_VERSION` と `XPRA_SHA256`、`compose.server.yml` と `scripts/connect-display.bash` のイメージのタグを変える。
+3. NUC で両方のイメージを build し、クライアントは Alienware に送る。
+
+```bash
+bash docker/display/scripts/display-server.bash build
+bash docker/display/scripts/connect-display.bash build
+docker save cotyaka-display-client:7.0.3 | gzip -1 | ssh alienware 'gunzip | docker load'
+scp docker/display/scripts/connect-display.bash alienware:cotyaka-display/scripts/
+bash docker/display/scripts/display-server.bash restart
+bash docker/display/scripts/display-server.bash --seamless restart
+```

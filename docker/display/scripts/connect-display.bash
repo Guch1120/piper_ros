@@ -8,7 +8,7 @@
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-IMAGE=cotyaka-display-client:7.0
+IMAGE=cotyaka-display-client:7.0.3
 STYLE=desktop
 REMOTE_REPO="${PIPER_REPO:-/home/robo25/guch1/piper_ros}"
 HOST="${SSH_WIRED:-cotyaka}"

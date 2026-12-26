@@ -9,7 +9,7 @@ services:
       args:
         UID: "${DISPLAY_UID:-1000}"
         GID: "${DISPLAY_GID:-1000}"
-    image: cotyaka-display-server:7.0
+    image: cotyaka-display-server:7.0.3
     container_name: ${DISPLAY_NAME:-cotyaka-display-server}
     restart: unless-stopped
     network_mode: host
