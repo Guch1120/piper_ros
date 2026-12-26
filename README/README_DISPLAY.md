@@ -85,6 +85,16 @@ bash ~/cotyaka-display/scripts/connect-display.bash build
 - パスワード: NUC の `~/.config/cotyaka/display/password` (自動生成。接続時に SSH で取得する)
 - ポート: 14600 (`127.0.0.1` のみ)
 
+## メモリの記録
+
+普段の開発を長期試験とし、NUC の仮想画面のメモリを 10 分ごとに記録する (cron。読み取りだけで負荷はほぼない)。
+
+```bash
+bash docker/display/scripts/measure-display.bash report      # 集計 (24 時間以上の記録で判定)
+bash docker/display/scripts/measure-display.bash install     # 記録を始める
+bash docker/display/scripts/measure-display.bash uninstall   # 記録を止める (記録は残る)
+```
+
 ## 遅いと感じるとき
 
 Xpra が画面の更新をまとめて送る待ち時間を、次の 2 つで短くしている。変えるときは
