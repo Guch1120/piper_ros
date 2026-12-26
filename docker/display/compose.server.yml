@@ -1,0 +1,43 @@
+# scripts/display-server.bash から使う。既存の compose プロジェクトとは独立。
+# デスクトップ用 (:100) と Seamless 用 (:101) を、別のプロジェクト名 (-p) で起動する。
+name: cotyaka-display-server
+services:
+  display-server:
+    build:
+      context: .
+      target: server
+      args:
+        UID: "${DISPLAY_UID:-1000}"
+        GID: "${DISPLAY_GID:-1000}"
+    image: cotyaka-display-server:7.0
+    container_name: ${DISPLAY_NAME:-cotyaka-display-server}
+    restart: unless-stopped
+    network_mode: host
+    ipc: host
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      DISPLAY_STYLE: "${DISPLAY_STYLE:-desktop}"
+      DISPLAY_NUM: "${COTYAKA_DISPLAY_NUM:-100}"
+      XPRA_PORT: "${XPRA_PORT:-14600}"
+      SCREEN_SIZE: "${SCREEN_SIZE:-1920x1080}"
+      XPRA_REFRESH_RATE: "${XPRA_REFRESH_RATE:-60}"
+      XPRA_BATCH_MAX_DELAY: "${XPRA_BATCH_MAX_DELAY:-20}"
+      XPRA_CLIPBOARD: "${XPRA_CLIPBOARD:-yes}"
+    # /tmp を毎回空にする: 強制終了で X のロックが残ると再起動に失敗し続けるため
+    tmpfs:
+      - /tmp:mode=1777
+    volumes:
+      - /tmp/.X11-unix:/tmp/.X11-unix
+      - ${DISPLAY_RUNTIME:?DISPLAY_RUNTIME is required}:/run/display
+      - ${DISPLAY_SECRET_DIR:?DISPLAY_SECRET_DIR is required}:/run/secrets/display:ro
+    healthcheck:
+      test: ["CMD-SHELL", "DISPLAY=:$$DISPLAY_NUM XAUTHORITY=/run/display/Xauthority timeout 4 xset q >/dev/null && ss -ltnH | grep -q \"127.0.0.1:$$XPRA_PORT \" && { [ $$DISPLAY_STYLE = seamless ] || pgrep -x xfce4-session >/dev/null; }"]
+      interval: 30s
+      timeout: 6s
+      retries: 3
+      start_period: 30s
+      start_interval: 1s
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}

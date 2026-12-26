@@ -1,0 +1,10 @@
+#!/usr/bin/env python3
+# 仮想画面の端末ボタンから呼ばれる。NUC ホスト側に「端末を開く」合図だけを送る (内容は使われない)。
+import os
+import subprocess
+try:
+    fd = os.open("/run/display/terminal.request", os.O_WRONLY | os.O_NONBLOCK)
+    os.write(fd, b"\n")
+except OSError:
+    subprocess.run(["xmessage", "-center", "NUC host terminal is not available.\n"
+                    "Run on the NUC: display-server.bash terminal"])

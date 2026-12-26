@@ -1,0 +1,18 @@
+[Unit]
+Description=Cotyaka Virtual Display (Xpra)
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=robo25
+Environment=HOME=/home/robo25
+WorkingDirectory=/home/robo25/guch1/piper_ros
+ExecStart=/bin/bash docker/display/scripts/display-server.bash start
+ExecStop=/bin/bash docker/display/scripts/display-server.bash stop
+TimeoutStartSec=120
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

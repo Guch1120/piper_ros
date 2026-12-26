@@ -8,6 +8,8 @@ cd "$PROJECT_DIR"
 
 # GPU の有無で docker-compose.yml (+ docker-compose.cpu.yml) を選ぶ -> PIPER_COMPOSE_FILES
 source "$SCRIPT_DIR/compose-files.bash"
+# GUI の表示先 (物理画面 / 仮想画面)
+source "$SCRIPT_DIR/display-env.bash"
 
 CONTAINER_NAME="${1:-}"
 
@@ -22,8 +24,10 @@ shift
 
 # CPU 版の上書き (別プロジェクト) は piper-humble-dev サービスだけに使う
 TARGET_DESC="$CONTAINER_NAME"
+REAL_CONTAINER="$CONTAINER_NAME"
 if [ "$CONTAINER_NAME" = "piper-humble-dev" ]; then
     TARGET_DESC="$PIPER_DEV_CONTAINER ($PIPER_COMPOSE_MODE)"   # 実際に入るコンテナ名
+    REAL_CONTAINER="$PIPER_DEV_CONTAINER"
 else
     PIPER_COMPOSE_FILES=("${PIPER_COMPOSE_BASE[@]}")
 fi
@@ -52,7 +56,13 @@ if [ "$USE_PLAIN_DOCKER" = 1 ]; then
     fi
 elif ! docker compose "${PIPER_COMPOSE_FILES[@]}" ps "$CONTAINER_NAME" --status running | grep -q "$CONTAINER_NAME"; then
     echo "[INFO] starting container: $TARGET_DESC"
-    docker compose "${PIPER_COMPOSE_FILES[@]}" up -d "$CONTAINER_NAME"
+    if ! piper_is_virtual; then
+        docker compose "${PIPER_COMPOSE_FILES[@]}" up -d "$CONTAINER_NAME"
+    elif docker inspect "$REAL_CONTAINER" >/dev/null 2>&1; then
+        docker start "$REAL_CONTAINER" >/dev/null   # up だと DISPLAY の違いで作り直される
+    else
+        piper_with_physical_display docker compose "${PIPER_COMPOSE_FILES[@]}" up -d "$CONTAINER_NAME"
+    fi
 fi
 
 # iPhone LLM の API キー: ホストのファイルを環境変数で渡す (値は表示しない)。
@@ -65,6 +75,12 @@ fi
 if [ -n "${IPHONE_LLM_API_KEY:-}" ]; then
     export IPHONE_LLM_API_KEY
     EXEC_ENV=(-e IPHONE_LLM_API_KEY)
+fi
+
+# 仮想画面のときだけ、この exec の表示先を切り替える (コンテナの設定は変えない)
+if piper_is_virtual; then
+    piper_prepare_container_display "$REAL_CONTAINER"
+    EXEC_ENV+=("${PIPER_DISPLAY_EXEC_ENV[@]}")
 fi
 
 echo "[INFO] exec into container: $TARGET_DESC"

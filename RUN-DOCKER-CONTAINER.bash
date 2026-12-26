@@ -12,6 +12,12 @@ set -e
 # 4. プロジェクト専用Terminator設定で layout を起動
 # 5. Terminator終了時にコンテナ内のROS関連プロセスを確認・停止
 #
+# 表示先の選択:
+#   --physical : 物理画面 (既定。従来どおり)
+#   --virtual  : 仮想画面 :100 (デスクトップ表示)
+#   --seamless : 仮想画面 :101 (アプリごとのウィンドウ)
+#   指定なしで仮想画面の端末から実行した場合は、その仮想画面
+#
 # 注意:
 # - コンテナ自体は停止しない
 # - docker compose down はしない
@@ -26,6 +32,20 @@ cd "$PROJECT_DIR"
 # GPU の有無で docker-compose.yml (+ docker-compose.cpu.yml) を選ぶ -> PIPER_COMPOSE_FILES
 # PIPER_GPU=0 で強制 CPU、PIPER_GPU=1 で強制 GPU
 source "$PROJECT_DIR/docker/scripts/compose-files.bash"
+
+for arg in "$@"; do
+    case "$arg" in
+        --physical) export COTYAKA_DISPLAY_MODE=physical ;;
+        --virtual)  export COTYAKA_DISPLAY_MODE=virtual COTYAKA_DISPLAY_NUM=100 ;;
+        --seamless) export COTYAKA_DISPLAY_MODE=virtual COTYAKA_DISPLAY_NUM=101 ;;
+        *) echo "[ERROR] 不明な引数です: $arg (--physical / --virtual / --seamless)" >&2; exit 2 ;;
+    esac
+done
+source "$PROJECT_DIR/docker/scripts/display-env.bash"
+if piper_is_virtual; then
+    piper_check_virtual_display
+fi
+
 DOCKER_CONTAINER_NAME="$PIPER_DEV_CONTAINER"   # GPU: piper-humble-dev / CPU: piper-humble-dev-cpu
 DOCKER_SERVICE_NAME="piper-humble-dev"
 TERMINATOR_CONFIG="$PROJECT_DIR/.config/terminator/config"
@@ -125,14 +145,24 @@ echo "[INFO] project dir: $PROJECT_DIR"
 echo "[INFO] PIPER_PROJECT_DIR: $PIPER_PROJECT_DIR"
 echo "[INFO] terminator config: $TERMINATOR_CONFIG"
 
-xhost +local:docker
+echo "[INFO] display: $COTYAKA_DISPLAY_MODE (DISPLAY=${DISPLAY:-})"
+# 仮想画面では cookie で認証するので xhost で開放しない
+if ! piper_is_virtual; then
+    xhost +local:docker
+fi
 
 echo "[INFO] docker mode: $PIPER_COMPOSE_MODE (PIPER_GPU=${PIPER_GPU:-auto})"
 if docker compose "${PIPER_COMPOSE_FILES[@]}" ps "$DOCKER_SERVICE_NAME" --status running | grep -q "$DOCKER_CONTAINER_NAME"; then
     echo "[INFO] $DOCKER_CONTAINER_NAME コンテナは既に起動中"
 else
     echo "[INFO] $DOCKER_CONTAINER_NAME コンテナを起動"
-    docker compose "${PIPER_COMPOSE_FILES[@]}" up -d "$DOCKER_SERVICE_NAME"
+    if ! piper_is_virtual; then
+        docker compose "${PIPER_COMPOSE_FILES[@]}" up -d "$DOCKER_SERVICE_NAME"
+    elif docker inspect "$DOCKER_CONTAINER_NAME" >/dev/null 2>&1; then
+        docker start "$DOCKER_CONTAINER_NAME" >/dev/null   # up だと DISPLAY の違いで作り直される
+    else
+        piper_with_physical_display docker compose "${PIPER_COMPOSE_FILES[@]}" up -d "$DOCKER_SERVICE_NAME"
+    fi
 fi
 
 if [ ! -f "$TERMINATOR_CONFIG" ]; then
